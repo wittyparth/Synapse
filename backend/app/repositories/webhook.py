@@ -34,7 +34,7 @@ async def get_list(
     # Get paginated results
     query = query.offset(skip).limit(limit)
     result = await db.execute(query)
-    return list(result.scalars().all()), total
+    return list(await result.scalars().all()), total
 
 
 async def get_by_event(db: AsyncSession, event_type: str) -> list[Webhook]:
@@ -122,7 +122,7 @@ async def get_deliveries(
 
     query = query.offset(skip).limit(limit)
     result = await db.execute(query)
-    return list(result.scalars().all()), total
+    return list(await result.scalars().all()), total
 
 
 async def create_delivery(

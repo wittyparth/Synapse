@@ -17,6 +17,8 @@ from app.repositories import message_rating as message_rating_repo
 
 from app.repositories import decision as decision_repo
 from app.repositories import conflict as conflict_repo
+from app.repositories import staleness as staleness_repo
+from app.repositories import analytics as analytics_repo
 
 __all__ = [
     "user_repo",
@@ -30,4 +32,6 @@ __all__ = [
     "message_rating_repo",
     "decision_repo",
     "conflict_repo",
+    "staleness_repo",
+    "analytics_repo",
 ]

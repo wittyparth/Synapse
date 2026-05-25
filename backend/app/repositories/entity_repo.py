@@ -74,7 +74,7 @@ async def search_entities(
     total = await db.scalar(count_query) or 0
 
     result = await db.execute(base_query.order_by(GraphEntity.name.asc()).offset(skip).limit(limit))
-    return list(result.scalars().all()), total
+    return list(await result.scalars().all()), total
 
 
 async def create_entity(

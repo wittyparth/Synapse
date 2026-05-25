@@ -1,0 +1,63 @@
+"""Onboarding path API endpoints."""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Query
+
+from app.api.deps import CurrentUser, DBSession
+from app.schemas.analytics import OnboardingPathUpdate
+
+router = APIRouter()
+
+
+@router.post("/generate")
+async def generate_path(
+    db: DBSession,
+    user: CurrentUser,
+    role: str,
+) -> Any:
+    from app.services.onboarding_service import OnboardingService
+
+    service = OnboardingService(db=db)
+    return await service.generate_path(user.organization_id, role=role, created_for_user_id=user.id)
+
+
+@router.get("")
+async def list_paths(
+    db: DBSession,
+    user: CurrentUser,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+) -> Any:
+    from app.services.onboarding_service import OnboardingService
+
+    service = OnboardingService(db=db)
+    return await service.list_paths(user.organization_id, skip=skip, limit=limit)
+
+
+@router.get("/{path_id}")
+async def get_path(
+    db: DBSession,
+    user: CurrentUser,
+    path_id: UUID,
+) -> Any:
+    from app.services.onboarding_service import OnboardingService
+
+    service = OnboardingService(db=db)
+    return await service.get_path(path_id)
+
+
+@router.patch("/{path_id}")
+async def update_path(
+    db: DBSession,
+    user: CurrentUser,
+    path_id: UUID,
+    data: OnboardingPathUpdate,
+) -> Any:
+    from app.services.onboarding_service import OnboardingService
+
+    service = OnboardingService(db=db)
+    return await service.update_path(path_id, data)

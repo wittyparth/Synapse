@@ -16,6 +16,9 @@ from app.api.routes.v1.knowledge import entities as knowledge_entities
 from app.api.routes.v1.decisions import endpoints as decision_endpoints
 from app.api.routes.v1.conflicts import endpoints as conflict_endpoints
 from app.api.routes.v1 import search as search_routes
+from app.api.routes.v1 import staleness as staleness_routes
+from app.api.routes.v1 import analytics as analytics_routes
+from app.api.routes.v1 import onboarding as onboarding_routes
 
 v1_router = APIRouter()
 
@@ -28,37 +31,32 @@ v1_router.include_router(auth.router, prefix="/auth", tags=["auth"])
 # User routes
 v1_router.include_router(users.router, prefix="/users", tags=["users"])
 
-# Admin routes
-v1_router.include_router(admin_ratings.router, prefix="/admin/ratings", tags=["admin:ratings"])
-
-# Conversation routes (AI chat persistence)
-v1_router.include_router(conversations.router, prefix="/conversations", tags=["conversations"])
-
-# Webhook management routes
-v1_router.include_router(webhooks.router, prefix="/webhooks", tags=["webhooks"])
-
-# Webhook incoming routes (from package)
-from app.api.routes.v1.webhooks import incoming as webhook_incoming
-
-v1_router.include_router(webhook_incoming.router, prefix="/webhooks", tags=["webhooks-incoming"])
-
-# Connector management routes
-v1_router.include_router(connectors.router, prefix="/connectors", tags=["connectors"])
-
-# AI Agent routes
-v1_router.include_router(agent.router, tags=["agent"])
-
-# RAG routes
-v1_router.include_router(rag.router, prefix="/rag", tags=["rag"])
-
-# File upload/download routes
-v1_router.include_router(files.router, tags=["files"])
-
-# Knowledge graph routes
+# Staleness detection routes
 v1_router.include_router(
-    knowledge_entities.router,
-    prefix="/knowledge",
-    tags=["knowledge-graph"],
+    staleness_routes.router,
+    prefix="/staleness",
+    tags=["staleness"],
+)
+
+# Analytics and dashboards
+v1_router.include_router(
+    analytics_routes.router,
+    prefix="/analytics",
+    tags=["analytics"],
+)
+
+# Onboarding paths
+v1_router.include_router(
+    onboarding_routes.router,
+    prefix="/onboarding",
+    tags=["onboarding"],
+)
+
+# Admin routes
+v1_router.include_router(
+    admin_ratings.router,
+    prefix="/admin",
+    tags=["admin"],
 )
 
 # Decision memory routes

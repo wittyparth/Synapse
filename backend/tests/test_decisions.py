@@ -66,7 +66,7 @@ class TestDecisionRepo:
         db = AsyncMock(spec=AsyncSession)
         db.scalar = AsyncMock(return_value=2)
         mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [MagicMock(), MagicMock()]
+        mock_result.scalars.return_value.all = AsyncMock(return_value=[MagicMock(), MagicMock()])
         db.execute = AsyncMock(return_value=mock_result)
 
         decisions, total = await get_list(db, uuid4(), skip=0, limit=50)
@@ -87,7 +87,7 @@ class TestDecisionRepo:
         db = AsyncMock(spec=AsyncSession)
         db.scalar = AsyncMock(return_value=1)
         mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [MagicMock()]
+        mock_result.scalars.return_value.all = AsyncMock(return_value=[MagicMock()])
         db.execute = AsyncMock(return_value=mock_result)
 
         results, total = await search(db, uuid4(), query="postgres", skip=0, limit=50)
@@ -170,7 +170,7 @@ class TestDecisionService:
         db = AsyncMock(spec=AsyncSession)
         db.scalar = AsyncMock(return_value=0)
         mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = []
+        mock_result.scalars.return_value.all = AsyncMock(return_value=[])
         db.execute = AsyncMock(return_value=mock_result)
         service = DecisionService(db)
 

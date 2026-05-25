@@ -37,7 +37,7 @@ async def get_list(
 
     query = base_query.order_by(Decision.decided_at.desc().nullslast()).offset(skip).limit(limit)
     result = await db.execute(query)
-    return list(result.scalars().all()), total
+    return list(await result.scalars().all()), total
 
 
 async def create(
@@ -135,7 +135,7 @@ async def search(
 
     query = base_query.order_by(Decision.decided_at.desc().nullslast()).offset(skip).limit(limit)
     result = await db.execute(query)
-    return list(result.scalars().all()), total
+    return list(await result.scalars().all()), total
 
 
 async def get_timeline(
