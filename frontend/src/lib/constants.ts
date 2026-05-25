@@ -36,6 +36,15 @@ export const ROUTES = {
   RAG: "/rag",
   ADMIN_RATINGS: "/admin/ratings",
   ADMIN_CONVERSATIONS: "/admin/conversations",
+
+  // Synapse routes
+  SYNAPSE_KNOWLEDGE: "/synapse/knowledge",
+  SYNAPSE_DECISIONS: "/synapse/decisions",
+  SYNAPSE_CONFLICTS: "/synapse/conflicts",
+  SYNAPSE_CONNECTORS: "/synapse/connectors",
+  SYNAPSE_SEARCH: "/synapse/search",
+  SYNAPSE_ANALYTICS: "/synapse/analytics",
+  SYNAPSE_ONBOARDING: "/synapse/onboarding",
 } as const;
 
 // WebSocket URL (for chat - direct to backend, use wss:// in production)
