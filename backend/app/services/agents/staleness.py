@@ -14,6 +14,8 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 from uuid import UUID
 
+import logfire
+
 logger = logging.getLogger(__name__)
 
 # Default thresholds in days
@@ -50,36 +52,44 @@ class StalenessAgent:
 
     async def check_org(self, org_id: UUID) -> dict[str, Any]:
         """Score all documents in an org for staleness and create reviews."""
-        now = datetime.now(UTC)
+        with logfire.span(
+            "StalenessAgent.check_org", org_id=str(org_id), threshold_days=self.threshold
+        ):
+            now = datetime.now(UTC)
 
-        stale_docs = await self._doc_repo.get_stale_documents(
-            self.db, org_id, older_than_days=self.threshold
-        )
+            stale_docs = await self._doc_repo.get_stale_documents(
+                self.db, org_id, older_than_days=self.threshold
+            )
 
-        reviews_created = 0
-        for doc in stale_docs:
-            last_updated = doc.get("updated_at") or doc.get("created_at")
-            if not last_updated:
-                continue
-            age_days = (now - last_updated).days
-            score = min(age_days / CRITICAL_THRESHOLD_DAYS, 1.0)
-            try:
-                await self._review_repo.create(
-                    self.db,
-                    organization_id=org_id,
-                    document_id=doc["id"],
-                    score=score,
-                    reason=f"Document not updated in {age_days} days (threshold: {self.threshold}d)",
-                )
-                reviews_created += 1
-            except Exception as exc:
-                logger.warning(
-                    "Failed to create staleness review for doc %s: %s", doc.get("id"), exc
-                )
-                continue
+            reviews_created = 0
+            for doc in stale_docs:
+                last_updated = doc.get("updated_at") or doc.get("created_at")
+                if not last_updated:
+                    continue
+                age_days = (now - last_updated).days
+                score = min(age_days / CRITICAL_THRESHOLD_DAYS, 1.0)
+                try:
+                    await self._review_repo.create(
+                        self.db,
+                        organization_id=org_id,
+                        document_id=doc["id"],
+                        score=score,
+                        reason=f"Document not updated in {age_days} days (threshold: {self.threshold}d)",
+                    )
+                    reviews_created += 1
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to create staleness review for doc %s: %s", doc.get("id"), exc
+                    )
+                    continue
 
-        return {
-            "org_id": str(org_id),
-            "stale_docs_found": len(stale_docs),
-            "reviews_created": reviews_created,
-        }
+            logfire.info(
+                "Staleness check complete",
+                stale_docs=len(stale_docs),
+                reviews_created=reviews_created,
+            )
+            return {
+                "org_id": str(org_id),
+                "stale_docs_found": len(stale_docs),
+                "reviews_created": reviews_created,
+            }

@@ -6,11 +6,15 @@ See: https://anyio.readthedocs.io/en/stable/testing.html
 """
 # ruff: noqa: I001 - Imports structured for Jinja2 template conditionals
 
+import os
 from collections.abc import AsyncGenerator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+
+# Enable Prometheus metrics for test suite (matches should_respect_env_var=True)
+os.environ.setdefault("ENABLE_METRICS", "true")
 
 from app.main import app
 from app.core.config import settings

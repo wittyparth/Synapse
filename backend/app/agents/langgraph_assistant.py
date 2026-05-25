@@ -7,6 +7,7 @@ Uses a graph-based architecture with conditional edges for tool execution.
 import logging
 from typing import Annotated, Any, Literal, TypedDict
 
+import logfire
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
@@ -130,8 +131,14 @@ class LangGraphAssistant:
 
         response = model.invoke(messages)
 
-        logger.info(
-            f"Agent processed message - Tool calls: {len(response.tool_calls) if hasattr(response, 'tool_calls') else 0}"
+        with logfire.span("LLM call", model=self.model_name):
+            response = model.invoke(messages)
+
+        tool_count = len(response.tool_calls) if hasattr(response, "tool_calls") else 0
+        logfire.info(
+            "Agent processed message",
+            tool_calls=tool_count,
+            response_length=len(response.content) if isinstance(response.content, str) else 0,
         )
 
         return {"messages": [response]}
@@ -281,7 +288,8 @@ class LangGraphAssistant:
             }
         }
 
-        result = await self.graph.ainvoke({"messages": messages}, config=config)
+        with logfire.span("LangGraphAssistant.run", model=self.model_name, thread_id=thread_id):
+            result = await self.graph.ainvoke({"messages": messages}, config=config)
 
         # Extract the final response and tool events
         output = ""
@@ -336,12 +344,13 @@ class LangGraphAssistant:
 
         logger.info(f"Starting stream for user input: {user_input[:100]}...")
 
-        async for stream_mode, data in self.graph.astream(
-            {"messages": messages},
-            config=config,
-            stream_mode=["messages", "updates"],
-        ):
-            yield stream_mode, data
+        with logfire.span("LangGraphAssistant.stream", model=self.model_name, thread_id=thread_id):
+            async for stream_mode, data in self.graph.astream(
+                {"messages": messages},
+                config=config,
+                stream_mode=["messages", "updates"],
+            ):
+                yield stream_mode, data
 
 
 def get_agent() -> LangGraphAssistant:

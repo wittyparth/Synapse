@@ -13,6 +13,8 @@ import logging
 from typing import Any, Protocol
 from uuid import UUID
 
+import logfire
+
 logger = logging.getLogger(__name__)
 
 ROUTING_PROMPT = """Classify this user query into exactly one category:
@@ -39,13 +41,15 @@ class SupervisorAgent:
 
     async def route(self, query: str) -> str:
         """Classify query intent and return the target agent name."""
-        response = await self.llm.invoke(ROUTING_PROMPT.format(query=query))
-        category = response.strip().lower()
-        valid = {"query", "conflict", "decision", "consolidation", "onboarding"}
-        if category in valid:
-            return category
-        logger.warning("Unknown category '%s', defaulting to 'query'", category)
-        return "query"
+        with logfire.span("SupervisorAgent.route", query_length=len(query)):
+            response = await self.llm.invoke(ROUTING_PROMPT.format(query=query))
+            category = response.strip().lower()
+            valid = {"query", "conflict", "decision", "consolidation", "onboarding"}
+            if category in valid:
+                logfire.info("Supervisor routed", category=category)
+                return category
+            logger.warning("Unknown category '%s', defaulting to 'query'", category)
+            return "query"
 
     async def dispatch(
         self,
@@ -54,6 +58,7 @@ class SupervisorAgent:
         user_id: UUID | None = None,
     ) -> dict[str, Any]:
         """Route query to sub-agent and return result."""
-        agent = await self.route(query)
-        logger.info("Routing query '%s' to agent: %s", query[:50], agent)
-        return {"agent": agent, "query": query}
+        with logfire.span("SupervisorAgent.dispatch", organization_id=str(organization_id)):
+            agent = await self.route(query)
+            logger.info("Routing query '%s' to agent: %s", query[:50], agent)
+            return {"agent": agent, "query": query}

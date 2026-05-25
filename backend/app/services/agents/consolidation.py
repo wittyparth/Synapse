@@ -12,6 +12,8 @@ import logging
 from typing import Any, Protocol
 from uuid import UUID
 
+import logfire
+
 logger = logging.getLogger(__name__)
 
 
@@ -34,14 +36,12 @@ class ConsolidationAgent:
 
     async def run_consolidation(self, org_id: UUID) -> dict[str, Any]:
         """Run full consolidation cycle for an organization."""
-        try:
-            result = await self._builder.nightly_consolidation(org_id=org_id)
-        except Exception as exc:
-            logger.exception("Consolidation failed for org %s", org_id)
-            return {"status": "error", "error": str(exc), "org_id": str(org_id)}
-        logger.info(
-            "Consolidation complete for org %s: %s",
-            org_id,
-            result.get("summary", "no summary"),
-        )
-        return {"status": "completed", "org_id": str(org_id), "result": result}
+        with logfire.span("ConsolidationAgent.run_consolidation", org_id=str(org_id)):
+            try:
+                result = await self._builder.nightly_consolidation(org_id=org_id)
+                logfire.info("Consolidation complete", summary=result.get("summary", "no summary"))
+            except Exception as exc:
+                logger.exception("Consolidation failed for org %s", org_id)
+                logfire.error("Consolidation failed", error=str(exc))
+                return {"status": "error", "error": str(exc), "org_id": str(org_id)}
+            return {"status": "completed", "org_id": str(org_id), "result": result}

@@ -10,6 +10,8 @@ logger = logging.getLogger(__name__)
 from fastapi import FastAPI
 from fastapi_pagination import add_pagination
 
+# Import metrics module to register custom Prometheus metrics at import time
+import app.core.metrics
 from app.api.exception_handlers import register_exception_handlers
 from app.api.router import api_router
 from app.clients.redis import RedisClient
@@ -191,22 +193,21 @@ A FastAPI project
 
         sentry_sdk.init(dsn=settings.SENTRY_DSN, enable_tracing=True)
 
-    # Prometheus metrics
+    # Prometheus metrics — use env var gate to avoid duplicate registry errors
+    # when creating multiple app instances (e.g., in tests).
     from prometheus_fastapi_instrumentator import Instrumentator
 
     instrumentator = Instrumentator(
         should_group_status_codes=True,
         should_ignore_untemplated=True,
         should_respect_env_var=True,
-        should_instrument_requests_inprogress=True,
+        should_instrument_requests_inprogress=False,
         excluded_handlers=[
             "/health",
             "/health/ready",
             "/health/live",
             settings.PROMETHEUS_METRICS_PATH,
         ],
-        inprogress_name="http_requests_inprogress",
-        inprogress_labels=True,
     )
     instrumentator.instrument(app).expose(
         app,

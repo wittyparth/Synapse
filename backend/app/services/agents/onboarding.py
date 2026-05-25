@@ -10,6 +10,8 @@ import logging
 from typing import Any, Protocol
 from uuid import UUID
 
+import logfire
+
 logger = logging.getLogger(__name__)
 
 ONBOARDING_PROMPT = """You are a Synapse onboarding assistant. Generate a personalized
@@ -56,28 +58,30 @@ class OnboardingAgent:
         role: str = "team member",
     ) -> dict[str, Any]:
         """Generate a personalized onboarding orientation from KG entities."""
-        entities = await self.querier.search_by_query(
-            self.db,
-            query="key systems decisions people",
-            org_id=org_id,
-            limit=20,
-        )
+        with logfire.span("OnboardingAgent.generate_orientation", org_id=str(org_id), role=role):
+            entities = await self.querier.search_by_query(
+                self.db,
+                query="key systems decisions people",
+                org_id=org_id,
+                limit=20,
+            )
 
-        summaries = "\n".join(
-            f"- {e.get('name', 'Unnamed')} ({e.get('entity_type', 'unknown')})"
-            for e in entities[:10]
-        )
-        if not summaries:
-            return {
-                "orientation": "Welcome! The knowledge graph is still being built.",
-                "entity_count": 0,
-            }
+            summaries = "\n".join(
+                f"- {e.get('name', 'Unnamed')} ({e.get('entity_type', 'unknown')})"
+                for e in entities[:10]
+            )
+            if not summaries:
+                return {
+                    "orientation": "Welcome! The knowledge graph is still being built.",
+                    "entity_count": 0,
+                }
 
-        prompt = ONBOARDING_PROMPT.format(
-            organization_name=organization_name,
-            role=role,
-            entity_summaries=summaries,
-        )
-        orientation = await self.llm.invoke(prompt)
+            prompt = ONBOARDING_PROMPT.format(
+                organization_name=organization_name,
+                role=role,
+                entity_summaries=summaries,
+            )
+            orientation = await self.llm.invoke(prompt)
+            logfire.info("Onboarding generated", entity_count=len(entities))
 
-        return {"orientation": orientation, "entity_count": len(entities)}
+            return {"orientation": orientation, "entity_count": len(entities)}

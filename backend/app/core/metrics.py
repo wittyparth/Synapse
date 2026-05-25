@@ -1,0 +1,133 @@
+"""Custom Prometheus metrics for Synapse agents, connectors, and eval."""
+
+from __future__ import annotations
+
+from prometheus_client import Counter, Gauge, Histogram
+
+# === Agent Metrics ===
+
+# Count per agent type and status (success/failure)
+agent_invocations_total = Counter(
+    "synapse_agent_invocations_total",
+    "Total agent invocations by agent type and status",
+    labelnames=["agent_type", "status"],
+)
+
+# Duration per agent invocation
+agent_duration_seconds = Histogram(
+    "synapse_agent_duration_seconds",
+    "Agent invocation duration in seconds by agent type",
+    labelnames=["agent_type"],
+    buckets=(0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, float("inf")),
+)
+
+# LLM token usage per agent
+agent_token_usage_total = Counter(
+    "synapse_agent_token_usage_total",
+    "Total LLM tokens used by agent type",
+    labelnames=["agent_type", "token_type"],  # prompt / completion / total
+)
+
+# === Connector Metrics ===
+
+connector_syncs_total = Counter(
+    "synapse_connector_syncs_total",
+    "Total connector sync runs by connector type and status",
+    labelnames=["connector_type", "status"],
+)
+
+connector_sync_duration_seconds = Histogram(
+    "synapse_connector_sync_duration_seconds",
+    "Connector sync duration in seconds by connector type",
+    labelnames=["connector_type"],
+    buckets=(1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, float("inf")),
+)
+
+connector_items_synced_total = Counter(
+    "synapse_connector_items_synced_total",
+    "Total items synced per connector type",
+    labelnames=["connector_type"],
+)
+
+# === Eval / RAG Metrics ===
+
+rag_query_latency_seconds = Histogram(
+    "synapse_rag_query_latency_seconds",
+    "RAG query latency in seconds",
+    labelnames=["has_answer"],
+    buckets=(0.1, 0.5, 1.0, 2.0, 5.0, 10.0, float("inf")),
+)
+
+rag_retrieved_chunks_total = Histogram(
+    "synapse_rag_retrieved_chunks_total",
+    "Number of chunks retrieved per query",
+    buckets=(1, 3, 5, 10, 20, 50),
+)
+
+# === Eval Metrics ===
+
+eval_run_counter = Counter(
+    "synapse_eval_runs_total",
+    "Total evaluation runs by eval type and status",
+    labelnames=["eval_type", "status"],
+)
+
+eval_metric_gauge = Gauge(
+    "synapse_eval_metric",
+    "Evaluation metric value by eval type and metric name",
+    labelnames=["eval_type", "dataset", "metric"],
+)
+
+# === Staleness Metrics ===
+
+staleness_score_gauge = Gauge(
+    "synapse_staleness_score",
+    "Current staleness score distribution",
+    labelnames=["resource_type"],
+)
+
+# === Conflict Metrics ===
+
+conflicts_detected_total = Counter(
+    "synapse_conflicts_detected_total",
+    "Total conflicts detected by severity",
+    labelnames=["severity"],
+)
+
+# === Global counters for quick health ===
+
+knowledge_graph_entities_total = Gauge(
+    "synapse_knowledge_graph_entities_total",
+    "Total entities in the knowledge graph",
+)
+
+knowledge_graph_relationships_total = Gauge(
+    "synapse_knowledge_graph_relationships_total",
+    "Total relationships in the knowledge graph",
+)
+
+
+def register_custom_metrics() -> None:
+    """Ensure all custom metrics are registered at startup.
+
+    Prometheus_client lazy-initializes metrics on first access, but
+    explicitly calling them ensures they appear in /metrics output
+    even before any event triggers them.
+    """
+    # Touch each metric to force registration
+    _ = (
+        agent_invocations_total,
+        agent_duration_seconds,
+        agent_token_usage_total,
+        connector_syncs_total,
+        connector_sync_duration_seconds,
+        connector_items_synced_total,
+        rag_query_latency_seconds,
+        rag_retrieved_chunks_total,
+        eval_run_counter,
+        eval_metric_gauge,
+        staleness_score_gauge,
+        conflicts_detected_total,
+        knowledge_graph_entities_total,
+        knowledge_graph_relationships_total,
+    )

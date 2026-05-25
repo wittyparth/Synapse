@@ -11,6 +11,8 @@ from collections.abc import AsyncIterator
 from typing import Any, Protocol
 from uuid import UUID
 
+import logfire
+
 from app.rag.models import SearchResult
 
 logger = logging.getLogger(__name__)
@@ -124,23 +126,27 @@ class HybridSearchService:
         2. Optionally classify intent for weighting
         3. Rerank top results
         """
-        collection = f"org_{org_id}_documents"
+        with logfire.span("HybridSearchService.search", query_length=len(query), top_k=top_k):
+            collection = f"org_{org_id}_documents"
 
-        stage1_results = await self.retrieval.retrieve(
-            query=query,
-            collection_name=collection,
-            limit=top_k * 3,
-        )
+            stage1_results = await self.retrieval.retrieve(
+                query=query,
+                collection_name=collection,
+                limit=top_k * 3,
+            )
 
-        if not stage1_results:
-            return []
+            if not stage1_results:
+                return []
 
-        reranked = await self.reranker.rerank(
-            query=query,
-            results=stage1_results,
-            top_k=top_k,
-        )
-        return reranked
+            reranked = await self.reranker.rerank(
+                query=query,
+                results=stage1_results,
+                top_k=top_k,
+            )
+            logfire.info(
+                "Hybrid search complete", candidates=len(stage1_results), final=len(reranked)
+            )
+            return reranked
 
 
 # ---------------------------------------------------------------------------
@@ -173,30 +179,34 @@ class MultiHopRetriever:
         top_k: int = 8,
     ) -> list[SearchResult]:
         """Decompose complex queries into sub-questions, retrieve in parallel, merge via RRF."""
-        sub_queries = await self._decompose(query)
+        with logfire.span("MultiHopRetriever.retrieve", query_length=len(query), top_k=top_k):
+            sub_queries = await self._decompose(query)
 
-        if len(sub_queries) <= 1:
-            return await self.hybrid_search.search(query, org_id, top_k=top_k)
+            if len(sub_queries) <= 1:
+                return await self.hybrid_search.search(query, org_id, top_k=top_k)
 
-        results = await asyncio.gather(
-            *[self.hybrid_search.search(sq, org_id, top_k=top_k) for sq in sub_queries],
-            return_exceptions=True,
-        )
+            results = await asyncio.gather(
+                *[self.hybrid_search.search(sq, org_id, top_k=top_k) for sq in sub_queries],
+                return_exceptions=True,
+            )
 
-        all_results: list[SearchResult] = []
-        for r in results:
-            if isinstance(r, list):
-                all_results.extend(r)
+            all_results: list[SearchResult] = []
+            for r in results:
+                if isinstance(r, list):
+                    all_results.extend(r)
 
-        if not all_results:
-            return []
+            if not all_results:
+                return []
 
-        reranked = await self.hybrid_search.reranker.rerank(
-            query=query,
-            results=all_results[:50],
-            top_k=top_k,
-        )
-        return reranked
+            reranked = await self.hybrid_search.reranker.rerank(
+                query=query,
+                results=all_results[:50],
+                top_k=top_k,
+            )
+            logfire.info(
+                "Multi-hop retrieve complete", sub_queries=len(sub_queries), final=len(reranked)
+            )
+            return reranked
 
     async def _decompose(self, query: str) -> list[str]:
         """Break complex query into sub-questions using LLM."""
@@ -242,26 +252,29 @@ class AnswerSynthesizer:
 
         Returns dict with 'answer', 'citations', and 'entities' keys.
         """
-        context_parts: list[str] = []
+        with logfire.span(
+            "AnswerSynthesizer.synthesize", query_length=len(query), doc_count=len(documents)
+        ):
+            context_parts: list[str] = []
 
-        if graph_entities:
-            entity_lines = [
-                f"Entity: {e.get('name', 'unknown')} ({e.get('entity_type', 'unknown')}): "
-                f"{e.get('description', '')}"
-                for e in graph_entities[:5]
-            ]
-            context_parts.append(
-                "--- Related Knowledge Graph Entities ---\n" + "\n".join(entity_lines) + "\n"
-            )
+            if graph_entities:
+                entity_lines = [
+                    f"Entity: {e.get('name', 'unknown')} ({e.get('entity_type', 'unknown')}): "
+                    f"{e.get('description', '')}"
+                    for e in graph_entities[:5]
+                ]
+                context_parts.append(
+                    "--- Related Knowledge Graph Entities ---\n" + "\n".join(entity_lines) + "\n"
+                )
 
-        for i, doc in enumerate(documents[:8]):
-            title = getattr(doc, "title", "Untitled")
-            source = getattr(doc, "source_type", "unknown")
-            content = getattr(doc, "content", "")
-            context_parts.append(f"--- Document {i + 1}: [{source}] {title} ---\n{content}\n")
+            for i, doc in enumerate(documents[:8]):
+                title = getattr(doc, "title", "Untitled")
+                source = getattr(doc, "source_type", "unknown")
+                content = getattr(doc, "content", "")
+                context_parts.append(f"--- Document {i + 1}: [{source}] {title} ---\n{content}\n")
 
-        context = "\n".join(context_parts)
-        answer = await self.llm.invoke(SYNTHESIS_PROMPT.format(context=context, question=query))
+            context = "\n".join(context_parts)
+            answer = await self.llm.invoke(SYNTHESIS_PROMPT.format(context=context, question=query))
 
         return {
             "answer": answer,

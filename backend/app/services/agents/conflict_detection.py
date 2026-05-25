@@ -20,6 +20,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Protocol
 from uuid import UUID
 
+import logfire
 from langgraph.graph import END
 from langgraph.graph.message import add_messages
 from langgraph.types import Command, interrupt
@@ -166,10 +167,11 @@ class ClaimExtractor:
         Returns:
             List of claim dicts with claim, subject, predicate, certainty.
         """
-        truncated = content[:8000]
-        response = await self.llm.invoke(CLAIM_EXTRACTION_PROMPT.format(content=truncated))
-        claims = self._parse(response)
-        logger.info("Extracted %d claims from document", len(claims))
+        with logfire.span("ConflictDetectionAgent.extract", content_length=len(content)):
+            truncated = content[:8000]
+            response = await self.llm.invoke(CLAIM_EXTRACTION_PROMPT.format(content=truncated))
+            claims = self._parse(response)
+            logfire.info("Extracted claims", count=len(claims))
         return claims
 
     def _parse(self, response: str) -> list[dict]:
@@ -576,7 +578,11 @@ class ConflictDetectionAgent:
         a = self._alert_service
 
         async def extract_claims(state: ConflictAgentState) -> dict:
-            claims = await e.extract(state["new_document_content"])
+            with logfire.span(
+                "ConflictNode.extract_claims", content_length=len(state["new_document_content"])
+            ):
+                claims = await e.extract(state["new_document_content"])
+            logfire.info("Extract claims node", count=len(claims))
             return {
                 "claims": claims,
                 "messages": [{"role": "system", "content": f"Extracted {len(claims)} claims."}],
@@ -592,7 +598,9 @@ class ConflictDetectionAgent:
                         }
                     ]
                 }
-            similar = await f.find(state["claims"], state["organization_id"])
+            with logfire.span("ConflictNode.find_similar_claims", claim_count=len(state["claims"])):
+                similar = await f.find(state["claims"], state["organization_id"])
+            logfire.info("Find similar claims node", count=len(similar))
             return {
                 "similar_claims": similar,
                 "messages": [
@@ -601,17 +609,30 @@ class ConflictDetectionAgent:
             }
 
         async def detect_contradictions(state: ConflictAgentState) -> dict:
-            contradictions = await d.detect(state["claims"], state["similar_claims"])
-            has_contradictions = len(contradictions) > 0
+            if not state["similar_claims"]:
+                return {
+                    "contradictions": [],
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "Contradiction detection: no similar claims to compare.",
+                        }
+                    ],
+                }
+            with logfire.span(
+                "ConflictNode.detect_contradictions",
+                claims=len(state["claims"]),
+                similar_claims=len(state["similar_claims"]),
+            ):
+                contradictions = await d.detect(state["claims"], state["similar_claims"])
+            logfire.info("Detect contradictions node", count=len(contradictions))
             return {
                 "contradictions": contradictions,
-                "has_contradictions": has_contradictions,
+                "has_contradictions": len(contradictions) > 0,
                 "messages": [
                     {
                         "role": "system",
-                        "content": f"Detected {len(contradictions)} contradictions."
-                        if has_contradictions
-                        else "No contradictions found.",
+                        "content": f"Detected {len(contradictions)} contradictions.",
                     }
                 ],
             }
@@ -747,7 +768,13 @@ class ConflictDetectionAgent:
             "alert_sent": False,
         }
 
-        result = await self._graph.ainvoke(initial)
+        with logfire.span(
+            "ConflictDetectionAgent.run",
+            document_id=str(document_id),
+            content_length=len(content),
+            organization_id=str(organization_id),
+        ):
+            result = await self._graph.ainvoke(initial)
         return result
 
     @property

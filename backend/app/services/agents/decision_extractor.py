@@ -4,6 +4,8 @@ import logging
 from typing import Any, Protocol
 from uuid import UUID
 
+import logfire
+
 logger = logging.getLogger(__name__)
 
 DECISION_EXTRACTION_PROMPT = """Extract any decisions from this text. A decision is a commitment to a course of action.
@@ -60,10 +62,14 @@ class DecisionExtractorAgent:
             List of decision dicts with title, description, rationale,
             alternatives, decided_by, and constraints.
         """
-        truncated = content[:6000]
-        response = await self.llm.invoke(DECISION_EXTRACTION_PROMPT.format(content=truncated))
-
-        decisions = self._parse_response(response)
+        with logfire.span(
+            "DecisionExtractorAgent.extract",
+            content_length=len(content),
+            source_doc_id=str(source_doc_id),
+        ):
+            truncated = content[:6000]
+            response = await self.llm.invoke(DECISION_EXTRACTION_PROMPT.format(content=truncated))
+            decisions = self._parse_response(response)
         for decision in decisions:
             decision["source_document_ids"] = [str(source_doc_id)]
             decision["extraction_confidence"] = extraction_confidence
