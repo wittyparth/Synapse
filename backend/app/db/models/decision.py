@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Column, Date, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Column, Date, DateTime, ForeignKey, Text, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlmodel import Field, SQLModel
 
@@ -21,7 +21,11 @@ class Decision(TimestampMixin, SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     # Decision details
     title: str = Field(max_length=512)
@@ -66,7 +70,9 @@ class DecisionOption(SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     decision_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("decisions.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True), ForeignKey("decisions.id", ondelete="CASCADE"), nullable=False
+        )
     )
     title: str = Field(max_length=512)
     description: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -93,7 +99,9 @@ class DecisionOutcome(SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     decision_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("decisions.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True), ForeignKey("decisions.id", ondelete="CASCADE"), nullable=False
+        )
     )
     rating: str | None = Field(default=None, max_length=20)  # positive|neutral|negative
     summary: str | None = Field(default=None, sa_column=Column(Text, nullable=True))

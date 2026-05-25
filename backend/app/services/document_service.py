@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ValidationError
 from app.db.models.document import UnifiedDocument
 from app.services.connectors.base import ConnectorDocument
 
@@ -143,7 +141,7 @@ class DocumentService:
         await self.db.execute(
             update(UnifiedDocument)
             .where(UnifiedDocument.id == document_id)
-            .values(is_indexed=True, last_indexed_at=datetime.now(timezone.utc))
+            .values(is_indexed=True, last_indexed_at=datetime.now(UTC))
         )
         await self.db.flush()
 

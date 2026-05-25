@@ -179,6 +179,7 @@ async def update_run(
     items_processed: int | None = None,
     items_failed: int | None = None,
     error_summary: str | None = None,
+    details: dict[str, Any] | None = None,
     completed_at: datetime | None = None,
 ) -> ConnectorRun:
     """Update a connector run."""
@@ -192,6 +193,8 @@ async def update_run(
         run.items_failed = items_failed
     if error_summary is not None:
         run.error_summary = error_summary
+    if details is not None:
+        run.details = details
     if completed_at is not None:
         run.completed_at = completed_at
     db.add(run)

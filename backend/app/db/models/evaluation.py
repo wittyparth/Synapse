@@ -2,10 +2,9 @@
 
 import uuid
 from datetime import datetime
-
 from typing import Any
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, Boolean, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Text, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlmodel import Field, SQLModel
 
@@ -20,7 +19,11 @@ class EvaluationRun(SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     run_name: str | None = Field(default=None, max_length=256)
     # What's being evaluated
@@ -55,7 +58,11 @@ class EvaluationResult(SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     evaluation_run_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("evaluation_runs.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("evaluation_runs.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     question: str = Field(sa_column=Column(Text, nullable=False))
     ground_truth: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -73,4 +80,6 @@ class EvaluationResult(SQLModel, table=True):
     )
 
     def __repr__(self) -> str:
-        return f"<EvaluationResult(id={self.id}, run={self.evaluation_run_id}, passed={self.passed})>"
+        return (
+            f"<EvaluationResult(id={self.id}, run={self.evaluation_run_id}, passed={self.passed})>"
+        )

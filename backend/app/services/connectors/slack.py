@@ -444,6 +444,7 @@ class SlackConnector(BaseConnector):
         items_processed = 0
         items_failed = 0
         latest_ts: str | None = None
+        documents: list[ConnectorDocument] = []
 
         try:
             # 1. Fetch all users first (needed for author resolution)
@@ -461,7 +462,8 @@ class SlackConnector(BaseConnector):
 
                     for msg in messages:
                         try:
-                            self._message_to_document(msg, channel, users)
+                            doc = self._message_to_document(msg, channel, users)
+                            documents.append(doc)
                             # Track latest timestamp for watermark
                             msg_ts = msg.get("ts", "")
                             if msg_ts and (latest_ts is None or msg_ts > latest_ts):
@@ -480,7 +482,8 @@ class SlackConnector(BaseConnector):
                 items_found += len(files)
                 for file_info in files:
                     try:
-                        self._file_to_document(file_info, users)
+                        doc = self._file_to_document(file_info, users)
+                        documents.append(doc)
                         file_ts = file_info.get("created")
                         if file_ts:
                             file_ts_str = str(file_ts)
@@ -504,6 +507,7 @@ class SlackConnector(BaseConnector):
             items_failed=items_failed,
             new_watermark=latest_ts,
             errors=errors if errors else None,
+            documents=documents or None,
         )
 
     async def incremental_sync(self, access_token: str, watermark: str | None) -> SyncResult:
@@ -514,6 +518,7 @@ class SlackConnector(BaseConnector):
         items_processed = 0
         items_failed = 0
         latest_ts: str | None = watermark
+        documents: list[ConnectorDocument] = []
 
         try:
             # Fetch users for author resolution
@@ -531,7 +536,8 @@ class SlackConnector(BaseConnector):
 
                     for msg in messages:
                         try:
-                            self._message_to_document(msg, channel, users)
+                            doc = self._message_to_document(msg, channel, users)
+                            documents.append(doc)
                             msg_ts = msg.get("ts", "")
                             if msg_ts and (latest_ts is None or msg_ts > latest_ts):
                                 latest_ts = msg_ts
@@ -549,7 +555,8 @@ class SlackConnector(BaseConnector):
                 items_found += len(files)
                 for file_info in files:
                     try:
-                        self._file_to_document(file_info, users)
+                        doc = self._file_to_document(file_info, users)
+                        documents.append(doc)
                         file_ts = file_info.get("created")
                         if file_ts:
                             file_ts_str = str(file_ts)
@@ -573,6 +580,7 @@ class SlackConnector(BaseConnector):
             items_failed=items_failed,
             new_watermark=latest_ts,
             errors=errors if errors else None,
+            documents=documents or None,
         )
 
     # ------------------------------------------------------------------
@@ -622,6 +630,7 @@ class SlackConnector(BaseConnector):
         items_found = 0
         items_processed = 0
         items_failed = 0
+        documents: list[ConnectorDocument] = []
 
         try:
             event_type = payload.get("type")
@@ -657,7 +666,8 @@ class SlackConnector(BaseConnector):
                 users: dict[str, dict[str, Any]] = {}
 
                 try:
-                    self._message_to_document(event, channel, users)
+                    doc = self._message_to_document(event, channel, users)
+                    documents.append(doc)
                     items_processed = 1
                 except Exception as exc:
                     items_failed = 1
@@ -669,7 +679,8 @@ class SlackConnector(BaseConnector):
                 files = event.get("files", [])
                 for file_info in files:
                     try:
-                        self._file_to_document(file_info, {})
+                        doc = self._file_to_document(file_info, {})
+                        documents.append(doc)
                         items_processed += 1
                     except Exception as exc:
                         items_failed += 1
@@ -684,6 +695,7 @@ class SlackConnector(BaseConnector):
             items_failed=items_failed,
             new_watermark=payload.get("event", {}).get("ts"),
             errors=errors if errors else None,
+            documents=documents or None,
         )
 
     # ------------------------------------------------------------------

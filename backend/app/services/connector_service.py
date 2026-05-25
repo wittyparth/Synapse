@@ -159,6 +159,7 @@ class ConnectorService:
             items_processed=items_processed,
             items_failed=items_failed,
             error_summary=error_summary,
+            details=details,
             completed_at=datetime.now(UTC),
         )
 

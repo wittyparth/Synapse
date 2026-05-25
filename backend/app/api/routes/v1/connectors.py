@@ -154,6 +154,7 @@ async def delete_connector(
     organization_id: UUID = Query(...),
 ) -> None:
     """Delete a connector and its associated sync runs."""
+    _validate_org_access(user, organization_id)
     service = ConnectorService(db)
     await service.delete_connector(connector_id, organization_id)
 

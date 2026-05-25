@@ -499,6 +499,7 @@ class GitHubConnector(BaseConnector):
             SyncResult with counts of items found, processed, and failed.
         """
         result = SyncResult()
+        documents: list[ConnectorDocument] = []
 
         try:
             repos = await self._fetch_repos(access_token)
@@ -518,7 +519,8 @@ class GitHubConnector(BaseConnector):
                     issues = await self._fetch_issues(access_token, owner, repo_name)
                     for issue in issues:
                         try:
-                            _issue_to_document(issue, owner, repo_name)
+                            doc = _issue_to_document(issue, owner, repo_name)
+                            documents.append(doc)
                             result.items_processed += 1
                         except Exception as e:
                             logger.warning(
@@ -534,7 +536,8 @@ class GitHubConnector(BaseConnector):
                     pulls = await self._fetch_pulls(access_token, owner, repo_name)
                     for pr in pulls:
                         try:
-                            _pr_to_document(pr, owner, repo_name)
+                            doc = _pr_to_document(pr, owner, repo_name)
+                            documents.append(doc)
                             result.items_processed += 1
                         except Exception as e:
                             logger.warning(
@@ -558,6 +561,7 @@ class GitHubConnector(BaseConnector):
                     result.items_failed += 1
 
             result.new_watermark = datetime.now(UTC).isoformat()
+            result.documents = documents
 
             logger.info(
                 "GitHub full sync complete: found=%s processed=%s failed=%s",
@@ -593,6 +597,7 @@ class GitHubConnector(BaseConnector):
             SyncResult with counts of changed items.
         """
         result = SyncResult()
+        documents: list[ConnectorDocument] = []
 
         if not watermark:
             # No watermark — fall back to full sync
@@ -624,7 +629,8 @@ class GitHubConnector(BaseConnector):
                     )
                     for issue in issues:
                         try:
-                            _issue_to_document(issue, owner, repo_name)
+                            doc = _issue_to_document(issue, owner, repo_name)
+                            documents.append(doc)
                             result.items_processed += 1
                         except Exception as e:
                             logger.warning(
@@ -645,7 +651,8 @@ class GitHubConnector(BaseConnector):
                     )
                     for pr in pulls:
                         try:
-                            _pr_to_document(pr, owner, repo_name)
+                            doc = _pr_to_document(pr, owner, repo_name)
+                            documents.append(doc)
                             result.items_processed += 1
                         except Exception as e:
                             logger.warning(
@@ -668,6 +675,7 @@ class GitHubConnector(BaseConnector):
                     result.items_failed += 1
 
             result.new_watermark = datetime.now(UTC).isoformat()
+            result.documents = documents
 
             logger.info(
                 "GitHub incremental sync complete: found=%s processed=%s failed=%s",
@@ -746,33 +754,39 @@ class GitHubConnector(BaseConnector):
             return SyncResult()
 
         result = SyncResult()
+        webhook_docs: list[ConnectorDocument] = []
 
         try:
             if event == "push":
                 doc = self._process_push_event(payload)
                 if doc:
+                    webhook_docs.append(doc)
                     result.items_processed = 1
                     result.items_found = 1
 
             elif event == "pull_request":
                 doc = self._process_pull_request_event(payload)
                 if doc:
+                    webhook_docs.append(doc)
                     result.items_processed = 1
                     result.items_found = 1
 
             elif event == "issues":
                 doc = self._process_issues_event(payload)
                 if doc:
+                    webhook_docs.append(doc)
                     result.items_processed = 1
                     result.items_found = 1
 
             elif event == "issue_comment":
                 doc = self._process_issue_comment_event(payload)
                 if doc:
+                    webhook_docs.append(doc)
                     result.items_processed = 1
                     result.items_found = 1
 
             result.new_watermark = datetime.now(UTC).isoformat()
+            result.documents = webhook_docs
 
             logger.info(
                 "GitHub webhook processed: event=%s processed=%s",

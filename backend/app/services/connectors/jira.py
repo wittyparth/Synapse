@@ -749,6 +749,7 @@ class JiraConnector(BaseConnector):
             result.errors = ["No project_keys configured for Jira connector"]
             return result
 
+        documents: list[ConnectorDocument] = []
         try:
             for project_key in project_keys:
                 base_jql = f"project = {project_key}"
@@ -783,7 +784,8 @@ class JiraConnector(BaseConnector):
 
                 for issue in issues:
                     try:
-                        _issue_to_document(issue, cloud_id, project_key)
+                        doc = _issue_to_document(issue, cloud_id, project_key)
+                        documents.append(doc)
                         result.items_processed += 1
                     except Exception as e:
                         logger.warning(
@@ -794,6 +796,7 @@ class JiraConnector(BaseConnector):
                         result.items_failed += 1
 
             result.new_watermark = datetime.now(UTC).isoformat()
+            result.documents = documents
 
             logger.info(
                 "Jira full sync complete: found=%s processed=%s failed=%s",
@@ -851,6 +854,7 @@ class JiraConnector(BaseConnector):
         # Format for JQL: Jira accepts 'YYYY-MM-DD HH:mm' format
         watermark_jql = watermark_dt.strftime("%Y-%m-%d %H:%M")
 
+        documents: list[ConnectorDocument] = []
         try:
             for project_key in project_keys:
                 delta_jql = f"project = {project_key} AND updated >= '{watermark_jql}'"
@@ -882,7 +886,8 @@ class JiraConnector(BaseConnector):
 
                 for issue in issues:
                     try:
-                        _issue_to_document(issue, cloud_id, project_key)
+                        doc = _issue_to_document(issue, cloud_id, project_key)
+                        documents.append(doc)
                         result.items_processed += 1
                     except Exception as e:
                         logger.warning(
@@ -893,6 +898,7 @@ class JiraConnector(BaseConnector):
                         result.items_failed += 1
 
             result.new_watermark = datetime.now(UTC).isoformat()
+            result.documents = documents
 
             logger.info(
                 "Jira incremental sync complete: found=%s processed=%s failed=%s",
@@ -1020,7 +1026,8 @@ class JiraConnector(BaseConnector):
                 if "-" in issue_key:
                     project_key = issue_key.split("-")[0]
 
-            _issue_to_document(issue_data, cloud_id, project_key)
+            doc = _issue_to_document(issue_data, cloud_id, project_key)
+            result.documents = [doc]
             result.items_found = 1
             result.items_processed = 1
 

@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, String, Text, func
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Text, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlmodel import Field, SQLModel
 
@@ -20,13 +20,19 @@ class Conflict(TimestampMixin, SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     # Conflict details
     title: str | None = Field(default=None, max_length=512)
     description: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     severity: str = Field(default="medium", max_length=20)  # low|medium|high|critical
-    status: str = Field(default="open", max_length=20)  # open|acknowledged|resolved|dismissed|false_positive
+    status: str = Field(
+        default="open", max_length=20
+    )  # open|acknowledged|resolved|dismissed|false_positive
     # Sources of contradiction
     source_a_type: str | None = Field(default=None, max_length=20)  # decision|document|entity
     source_a_id: uuid.UUID | None = Field(
@@ -71,9 +77,13 @@ class ConflictEvidence(SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     conflict_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True), ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False
+        )
     )
-    evidence_type: str | None = Field(default=None, max_length=50)  # document|decision|entity|user_feedback
+    evidence_type: str | None = Field(
+        default=None, max_length=50
+    )  # document|decision|entity|user_feedback
     evidence_id: uuid.UUID | None = Field(
         default=None,
         sa_column=Column(PG_UUID(as_uuid=True), nullable=True),

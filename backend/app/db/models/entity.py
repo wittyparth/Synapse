@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, String, Text, func
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Text, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlmodel import Field, SQLModel
 
@@ -21,10 +21,16 @@ class GraphEntity(TimestampMixin, SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     # Identity
-    entity_type: str = Field(max_length=50)  # person|project|product|decision|technology|team|document|concept
+    entity_type: str = Field(
+        max_length=50
+    )  # person|project|product|decision|technology|team|document|concept
     name: str = Field(max_length=1024)
     normalized_name: str = Field(max_length=1024)  # lowercase, stripped for dedup
     description: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -64,14 +70,24 @@ class EntityAlias(SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     canonical_entity_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("graph_entities.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("graph_entities.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     alias_name: str = Field(max_length=1024)
     normalized_alias: str = Field(max_length=1024)
-    resolution_method: str | None = Field(default=None, max_length=50)  # embedding_similarity|llm_verified|manual
+    resolution_method: str | None = Field(
+        default=None, max_length=50
+    )  # embedding_similarity|llm_verified|manual
     resolution_confidence: float = Field(default=1.0, sa_type=Float)
     created_at: datetime = Field(
         sa_type=DateTime(timezone=True),
