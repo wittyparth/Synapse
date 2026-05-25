@@ -15,6 +15,9 @@ from app.repositories import chat_file as chat_file_repo
 from app.repositories import conversation_share as conversation_share_repo
 from app.repositories import message_rating as message_rating_repo
 
+from app.repositories import decision as decision_repo
+from app.repositories import conflict as conflict_repo
+
 __all__ = [
     "user_repo",
     "conversation_repo",
@@ -25,4 +28,6 @@ __all__ = [
     "chat_file_repo",
     "conversation_share_repo",
     "message_rating_repo",
+    "decision_repo",
+    "conflict_repo",
 ]

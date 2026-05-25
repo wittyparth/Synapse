@@ -13,6 +13,8 @@ from app.api.routes.v1 import agent
 from app.api.routes.v1 import rag
 from app.api.routes.v1 import files
 from app.api.routes.v1.knowledge import entities as knowledge_entities
+from app.api.routes.v1.decisions import endpoints as decision_endpoints
+from app.api.routes.v1.conflicts import endpoints as conflict_endpoints
 
 v1_router = APIRouter()
 
@@ -56,6 +58,20 @@ v1_router.include_router(
     knowledge_entities.router,
     prefix="/knowledge",
     tags=["knowledge-graph"],
+)
+
+# Decision memory routes
+v1_router.include_router(
+    decision_endpoints.router,
+    prefix="/decisions",
+    tags=["decisions"],
+)
+
+# Conflict detection routes
+v1_router.include_router(
+    conflict_endpoints.router,
+    prefix="/conflicts",
+    tags=["conflicts"],
 )
 
 # Admin: conversation browser + user listing
