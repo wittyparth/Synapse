@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui";
 import { apiClient } from "@/lib/api-client";
 import { ROUTES } from "@/lib/constants";
-import { Cable, Plus, RefreshCw, ExternalLink, CheckCircle2, XCircle, Clock } from "lucide-react";
+import { Cable, Plus, RefreshCw, CheckCircle2, XCircle, Clock } from "lucide-react";
 import type { Connector } from "@/types";
 
 const connectorLabels: Record<string, string> = {

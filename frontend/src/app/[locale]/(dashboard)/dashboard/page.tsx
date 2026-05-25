@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Card, CardHeader, CardTitle, CardContent, Button, Skeleton } from "@/components/ui";
+import { Card, CardHeader, CardTitle, CardContent, Skeleton } from "@/components/ui";
 import { apiClient } from "@/lib/api-client";
 import { useAuth } from "@/hooks";
 import { ROUTES, BACKEND_URL } from "@/lib/constants";

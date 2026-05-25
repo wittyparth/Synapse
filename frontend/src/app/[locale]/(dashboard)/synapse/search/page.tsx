@@ -10,12 +10,10 @@ import {
   Input,
   Skeleton,
   Badge,
-  Separator,
-  ScrollArea,
 } from "@/components/ui";
 import { Button } from "@/components/ui";
 import { apiClient } from "@/lib/api-client";
-import { Search, Send, BookOpen, ThumbsUp, ThumbsDown, ExternalLink } from "lucide-react";
+import { Search, Send, BookOpen, ThumbsUp, ThumbsDown } from "lucide-react";
 import type { SearchResult, SearchCitation, KnowledgeEntity } from "@/types";
 
 function CitationBadge({ citation, index }: { citation: SearchCitation; index: number }) {

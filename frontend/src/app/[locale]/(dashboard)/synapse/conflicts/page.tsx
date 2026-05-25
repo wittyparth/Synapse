@@ -20,7 +20,6 @@ import {
   Info,
   CheckCircle2,
   XCircle,
-  MessageSquare,
 } from "lucide-react";
 import type { Conflict } from "@/types";
 

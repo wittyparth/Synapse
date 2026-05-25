@@ -19,6 +19,7 @@ export function ToolApprovalDialog({
   onDecisions,
   disabled = false,
 }: ToolApprovalDialogProps) {
+  void reviewConfigs;
   // Store edited args for each action
   const [editedArgs, setEditedArgs] = useState<Record<string, string>>(() =>
     Object.fromEntries(actionRequests.map((a) => [a.id, JSON.stringify(a.args, null, 2)])),

@@ -1,0 +1,42 @@
+name: Load Tests (k6)
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Base URL (e.g., https://api.example.com)"
+        required: true
+        default: "http://localhost:8000"
+      org_id:
+        description: "Organization ID (optional)"
+        required: false
+        default: ""
+      api_token:
+        description: "Bearer token (optional)"
+        required: false
+        default: ""
+
+jobs:
+  k6:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run search load test
+        run: |
+          BASE_URL=${{ inputs.base_url }} \
+          ORG_ID=${{ inputs.org_id }} \
+          API_TOKEN=${{ inputs.api_token }} \
+          k6 run ops/load-tests/k6-search.js
+
+      - name: Run connectors load test
+        run: |
+          BASE_URL=${{ inputs.base_url }} \
+          ORG_ID=${{ inputs.org_id }} \
+          API_TOKEN=${{ inputs.api_token }} \
+          k6 run ops/load-tests/k6-connectors.js

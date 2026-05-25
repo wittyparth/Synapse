@@ -199,6 +199,54 @@ Set environment variables in Vercel dashboard:
 make docker-prod
 ```
 
+### Full Production Guide
+
+See `docs/DEPLOYMENT.md` for detailed production setup, observability, and rollback guidance.
+
+## Production Docker Stack
+
+Synapse ships with a full production docker-compose stack (Traefik + API + frontend + data stores
++ observability). Setup steps:
+
+```bash
+cp .env.prod.example .env.prod
+# Fill in DOMAIN, ACME_EMAIL, POSTGRES_PASSWORD, REDIS_PASSWORD, SECRET_KEY, FLOWER_PASSWORD, GRAFANA_PASSWORD
+docker-compose -f docker-compose.prod.yml up -d
+```
+
+### Services & Endpoints
+
+| Service | URL | Notes |
+|--------|-----|-------|
+| Frontend | https://<DOMAIN>/ | Synapse web app |
+| API | https://api.<DOMAIN>/ | FastAPI backend |
+| Grafana | https://grafana.<DOMAIN>/ | Observability dashboards |
+| Flower | https://flower.<DOMAIN>/ | Celery monitoring |
+| Traefik | https://traefik.<DOMAIN>/ | Reverse proxy dashboard (basic auth) |
+
+### Observability (Prometheus + Grafana)
+
+Prometheus is wired to scrape `/metrics` from the backend container. Grafana ships with the
+Synapse dashboard pre-provisioned at:
+
+```
+ops/grafana/synapse-dashboard.json
+```
+
+### Load Testing (k6)
+
+Run load tests against search and connector APIs:
+
+```bash
+cd ops/load-tests
+BASE_URL=http://localhost:8000 API_TOKEN=<token> ORG_ID=<org> k6 run k6-search.js
+BASE_URL=http://localhost:8000 API_TOKEN=<token> ORG_ID=<org> k6 run k6-connectors.js
+```
+
+### GitHub Actions Load Tests
+
+Run the workflow `Load Tests (k6)` manually with `base_url`, `org_id`, and `api_token` inputs.
+
 ---
 
 *Generated with [Full-Stack AI Agent Template](https://github.com/vstorm-co/full-stack-ai-agent-template) v0.2.7*

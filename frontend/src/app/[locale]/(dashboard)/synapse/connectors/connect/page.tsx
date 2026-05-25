@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import {
   Card,
   CardContent,
@@ -24,7 +23,6 @@ const availableConnectors = [
 ];
 
 export default function ConnectConnectorPage() {
-  const router = useRouter();
   const [connecting, setConnecting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 

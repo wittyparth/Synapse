@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
-import { Badge, buttonVariants } from "@/components/ui";
+import { buttonVariants } from "@/components/ui";
 import { LandingNav } from "@/components/layout/landing-nav";
 import { APP_NAME, APP_DESCRIPTION, ROUTES, BACKEND_URL } from "@/lib/constants";
 import { cn } from "@/lib/utils";
