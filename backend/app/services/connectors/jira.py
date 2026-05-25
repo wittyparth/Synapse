@@ -943,10 +943,19 @@ class JiraConnector(BaseConnector):
         # Full JWT verification requires the shared secret and claim validation.
         # For shared-secret based webhooks, we verify using HMAC-SHA256.
         if "." in signature and signature.count(".") == 2:
-            # JWT token — basic structural validation.
-            # Full JWT verification would decode and validate claims.
-            logger.debug("Received JWT signature — full JWT validation recommended")
-            return True
+            import jwt as _jwt
+
+            try:
+                _jwt.decode(
+                    signature,
+                    secret,
+                    algorithms=["HS256", "HS512"],
+                    options={"verify_signature": True},
+                )
+                return True
+            except _jwt.InvalidTokenError as exc:
+                logger.warning("Jira JWT signature verification failed: %s", exc)
+                return False
 
         # HMAC-SHA256 fallback for shared-secret webhooks
         expected_digest = hmac.new(

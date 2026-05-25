@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError, ValidationError
-from app.db.models.connector import Connector, ConnectorRun, ConnectorType
-from app.db.models.organization import Organization
+from app.db.models.connector import Connector, ConnectorRun
+from app.repositories import connector_repo
+from app.schemas.connector import ConnectorUpdate
 from app.services.connectors.base import BaseConnector
 
 
@@ -40,9 +41,9 @@ class ConnectorService:
     async def list_connectors(self, organization_id: UUID) -> list[Connector]:
         """List all connectors for an organization."""
         result = await self.db.execute(
-            select(Connector).where(
-                Connector.organization_id == organization_id
-            ).order_by(Connector.connector_type)
+            select(Connector)
+            .where(Connector.organization_id == organization_id)
+            .order_by(Connector.connector_type)
         )
         return list(result.scalars().all())
 
@@ -54,16 +55,14 @@ class ConnectorService:
         config: dict[str, Any] | None = None,
     ) -> Connector:
         """Create a new connector entry (OAuth not yet connected)."""
-        connector = Connector(
+        connector = await connector_repo.create(
+            self.db,
             organization_id=organization_id,
             connector_type=connector_type,
             display_name=display_name or connector_type,
             config=config or {},
-            is_connected=False,
         )
-        self.db.add(connector)
-        await self.db.flush()
-        await self.db.refresh(connector)
+        connector.is_connected = False
         return connector
 
     async def save_token(
@@ -74,17 +73,35 @@ class ConnectorService:
         expires_at: datetime | None = None,
     ) -> None:
         """Save OAuth tokens after successful auth."""
-        await self.db.execute(
-            update(Connector)
-            .where(Connector.id == connector_id)
-            .values(
-                access_token=access_token,
-                refresh_token=refresh_token,
-                token_expires_at=expires_at,
-                is_connected=True,
+        connector = await self.db.get(Connector, connector_id)
+        if not connector:
+            raise NotFoundError(
+                message="Connector not found",
+                details={"connector_id": str(connector_id)},
             )
+        await connector_repo.save_tokens(
+            self.db,
+            connector,
+            access_token=access_token,
+            refresh_token=refresh_token,
+            expires_at=expires_at,
         )
-        await self.db.flush()
+        connector.is_connected = True
+
+    async def update_config(
+        self,
+        connector_id: UUID,
+        organization_id: UUID,
+        data: ConnectorUpdate,
+    ) -> Connector:
+        """Update a connector's configuration."""
+        connector = await self.get_connector(connector_id, organization_id)
+        return await connector_repo.update(self.db, connector, data)
+
+    async def delete_connector(self, connector_id: UUID, organization_id: UUID) -> None:
+        """Delete a connector."""
+        connector = await self.get_connector(connector_id, organization_id)
+        await connector_repo.delete(self.db, connector)
 
     async def disconnect(self, connector_id: UUID, organization_id: UUID) -> None:
         """Disconnect a connector and clear credentials."""
@@ -109,15 +126,12 @@ class ConnectorService:
                 details={"connector_id": str(connector_id)},
             )
 
-        run = ConnectorRun(
+        run = await connector_repo.create_run(
+            self.db,
             connector_id=connector_id,
             organization_id=organization_id,
             sync_mode=sync_mode,
-            status="pending",
         )
-        self.db.add(run)
-        await self.db.flush()
-        await self.db.refresh(run)
         return run
 
     async def complete_sync(
@@ -131,20 +145,22 @@ class ConnectorService:
         details: dict[str, Any] | None = None,
     ) -> None:
         """Mark a sync run as completed."""
-        await self.db.execute(
-            update(ConnectorRun)
-            .where(ConnectorRun.id == run_id)
-            .values(
-                status=status,
-                items_found=items_found,
-                items_processed=items_processed,
-                items_failed=items_failed,
-                completed_at=datetime.now(timezone.utc),
-                error_summary=error_summary,
-                details=details,
+        run = await self.db.get(ConnectorRun, run_id)
+        if not run:
+            raise NotFoundError(
+                message="Sync run not found",
+                details={"run_id": str(run_id)},
             )
+        await connector_repo.update_run(
+            self.db,
+            run,
+            status=status,
+            items_found=items_found,
+            items_processed=items_processed,
+            items_failed=items_failed,
+            error_summary=error_summary,
+            completed_at=datetime.now(UTC),
         )
-        await self.db.flush()
 
     async def get_sync_runs(
         self,
@@ -153,23 +169,22 @@ class ConnectorService:
         offset: int = 0,
     ) -> list[ConnectorRun]:
         """Get sync runs for a connector."""
-        result = await self.db.execute(
-            select(ConnectorRun)
-            .where(ConnectorRun.connector_id == connector_id)
-            .order_by(ConnectorRun.created_at.desc())
-            .limit(limit)
-            .offset(offset)
+        runs, _ = await connector_repo.get_runs(
+            self.db,
+            connector_id=connector_id,
+            skip=offset,
+            limit=limit,
         )
-        return list(result.scalars().all())
+        return runs
 
     async def _get_connector_instance(self, connector: Connector) -> BaseConnector:
         """Get the connector implementation instance for this connector."""
-        from app.services.connectors.notion import NotionConnector
-        from app.services.connectors.slack import SlackConnector
-        from app.services.connectors.github import GitHubConnector
         from app.services.connectors.confluence import ConfluenceConnector
+        from app.services.connectors.github import GitHubConnector
         from app.services.connectors.google_drive import GoogleDriveConnector
         from app.services.connectors.jira import JiraConnector
+        from app.services.connectors.notion import NotionConnector
+        from app.services.connectors.slack import SlackConnector
 
         registry: dict[str, type[BaseConnector]] = {
             "notion": NotionConnector,

@@ -5,7 +5,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import JSON as SA_JSON
+from sqlalchemy import Column, DateTime, ForeignKey, Text, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlmodel import Field, SQLModel
 
@@ -33,7 +34,11 @@ class Connector(TimestampMixin, SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     connector_type: str = Field(max_length=20)
     display_name: str | None = Field(default=None, max_length=128)
@@ -44,7 +49,7 @@ class Connector(TimestampMixin, SQLModel, table=True):
         default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"nullable": True}
     )
     # Connector-specific config
-    config: dict[str, Any] = Field(default={}, sa_column=Column(Text, default="{}"))
+    config: dict[str, Any] = Field(default={}, sa_column=Column(SA_JSON, default={}))
     # Status
     is_connected: bool = Field(default=False)
     last_sync_at: datetime | None = Field(
@@ -59,7 +64,9 @@ class Connector(TimestampMixin, SQLModel, table=True):
     )
 
     def __repr__(self) -> str:
-        return f"<Connector(id={self.id}, type={self.connector_type}, connected={self.is_connected})>"
+        return (
+            f"<Connector(id={self.id}, type={self.connector_type}, connected={self.is_connected})>"
+        )
 
 
 class ConnectorRun(SQLModel, table=True):
@@ -72,10 +79,16 @@ class ConnectorRun(SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     connector_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("connectors.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True), ForeignKey("connectors.id", ondelete="CASCADE"), nullable=False
+        )
     )
     organization_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     sync_mode: str = Field(max_length=20)  # full|incremental|webhook
     status: str = Field(max_length=20)  # pending|running|completed|failed|partial
@@ -89,7 +102,7 @@ class ConnectorRun(SQLModel, table=True):
         default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"nullable": True}
     )
     error_summary: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    details: dict[str, Any] = Field(default={}, sa_column=Column(Text, default="{}"))
+    details: dict[str, Any] = Field(default={}, sa_column=Column(SA_JSON, default={}))
     created_at: datetime = Field(
         sa_type=DateTime(timezone=True),
         sa_column_kwargs={"server_default": func.now(), "nullable": False},

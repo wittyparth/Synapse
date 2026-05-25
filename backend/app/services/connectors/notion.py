@@ -425,7 +425,7 @@ class NotionConnector(BaseConnector):
                 break
 
         # Store documents on the result for downstream processing
-        result._documents = documents  # type: ignore[attr-defined]
+        result.documents = documents
 
         if documents:
             latest = max(
@@ -489,7 +489,7 @@ class NotionConnector(BaseConnector):
             else:
                 break
 
-        result._documents = documents  # type: ignore[attr-defined]
+        result.documents = documents
 
         if documents:
             latest = max(

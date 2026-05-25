@@ -648,8 +648,7 @@ class ConfluenceConnector(BaseConnector):
         }
         if page.get("ancestors"):
             metadata["ancestors"] = [
-                {"id": a.get("id"), "title": a.get("title")}
-                for a in page["ancestors"]
+                {"id": a.get("id"), "title": a.get("title")} for a in page["ancestors"]
             ]
 
         return ConnectorDocument(
@@ -715,7 +714,7 @@ class ConfluenceConnector(BaseConnector):
             result.errors.append(str(exc))
 
         # Attach documents for downstream processing
-        result._documents = documents  # type: ignore[attr-defined]
+        result.documents = documents
 
         # Compute new watermark from latest modified date
         if documents:
@@ -786,7 +785,7 @@ class ConfluenceConnector(BaseConnector):
                 result.errors = []
             result.errors.append(str(exc))
 
-        result._documents = documents  # type: ignore[attr-defined]
+        result.documents = documents
 
         if documents:
             latest = max(

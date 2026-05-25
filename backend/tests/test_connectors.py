@@ -1,5 +1,4 @@
 """Tests for connector services, repositories, and routes."""
-# ruff: noqa: E712
 
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -7,8 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.core.exceptions import NotFoundError, ValidationError
-from app.db.models.connector import Connector, ConnectorRun
-from app.schemas.connector import ConnectorUpdate
+from app.db.models.connector import Connector
 from app.services.connector_service import ConnectorService
 from app.services.sync_service import SyncService
 
@@ -98,11 +96,13 @@ class TestConnectorService:
     ):
         """Test initializing a new connector."""
         mock_connector = MagicMock(spec=Connector)
-        connector_service.db.add.return_value = None
-        connector_service.db.flush.return_value = None
-        connector_service.db.refresh.return_value = None
+        mock_connector.is_connected = True
 
-        with patch("app.services.connector_service.Connector", return_value=mock_connector):
+        with patch(
+            "app.services.connector_service.connector_repo.create",
+            new_callable=AsyncMock,
+            return_value=mock_connector,
+        ):
             result = await connector_service.initialize_connector(
                 organization_id=org_id,
                 connector_type="notion",
@@ -110,9 +110,7 @@ class TestConnectorService:
             )
 
             assert result == mock_connector
-            connector_service.db.add.assert_called_once()
-            connector_service.db.flush.assert_called_once()
-            connector_service.db.refresh.assert_called_once()
+            assert result.is_connected is False  # Overridden to disconnected
 
     @pytest.mark.anyio
     async def test_list_connectors(

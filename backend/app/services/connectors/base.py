@@ -28,6 +28,7 @@ class SyncResult:
     items_failed: int = 0
     new_watermark: str | None = None
     errors: list[str] | None = None
+    documents: list[ConnectorDocument] | None = None
 
 
 @dataclass

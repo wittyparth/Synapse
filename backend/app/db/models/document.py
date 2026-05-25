@@ -2,9 +2,9 @@
 
 import uuid
 from datetime import datetime
-from typing import Any
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import JSON as SA_JSON
+from sqlalchemy import Column, DateTime, ForeignKey, Text, func
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlmodel import Field, SQLModel
 
@@ -21,14 +21,22 @@ class UnifiedDocument(TimestampMixin, SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     organization_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     connector_id: uuid.UUID | None = Field(
         default=None,
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("connectors.id", ondelete="SET NULL"), nullable=True),
+        sa_column=Column(
+            PG_UUID(as_uuid=True), ForeignKey("connectors.id", ondelete="SET NULL"), nullable=True
+        ),
     )
     # Source tracking
-    source_type: str = Field(max_length=20)  # notion|confluence|google_drive|slack|github|jira|manual
+    source_type: str = Field(
+        max_length=20
+    )  # notion|confluence|google_drive|slack|github|jira|manual
     external_id: str | None = Field(default=None, max_length=512)
     external_url: str | None = Field(default=None, max_length=2048)
     # Content
@@ -48,7 +56,7 @@ class UnifiedDocument(TimestampMixin, SQLModel, table=True):
     )
     # Vector store reference
     vector_collection_name: str | None = Field(default=None, max_length=255)
-    vector_document_ids: list[str] = Field(default=[], sa_column=Column(Text, default="[]"))
+    vector_document_ids: list[str] = Field(default=[], sa_column=Column(SA_JSON, default=[]))
     chunk_count: int = Field(default=0)
     # Synapse metadata
     is_indexed: bool = Field(default=False)
@@ -70,7 +78,11 @@ class DocumentChunk(SQLModel, table=True):
         sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
     )
     document_id: uuid.UUID = Field(
-        sa_column=Column(PG_UUID(as_uuid=True), ForeignKey("unified_documents.id", ondelete="CASCADE"), nullable=False)
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("unified_documents.id", ondelete="CASCADE"),
+            nullable=False,
+        )
     )
     chunk_index: int = Field()
     content: str = Field(sa_column=Column(Text, nullable=False))

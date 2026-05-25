@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.connectors.base import SyncResult
-from app.services.connector_service import ConnectorService
 from app.db.models.connector import Connector
+from app.services.connector_service import ConnectorService
+from app.services.connectors.base import SyncResult
+from app.services.document_service import DocumentService
 
 
 class SyncService:
@@ -20,6 +20,7 @@ class SyncService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
         self.connector_service = ConnectorService(db)
+        self.document_service = DocumentService(db)
 
     async def run_sync(
         self,
@@ -47,7 +48,7 @@ class SyncService:
                 result = await impl.incremental_sync(connector.access_token, watermark)
 
             # Update connector metadata
-            connector.last_sync_at = datetime.now(timezone.utc)
+            connector.last_sync_at = datetime.now(UTC)
             connector.last_sync_status = self._determine_sync_status(result)
 
             if result.items_failed > 0 and result.items_processed > 0:
@@ -61,6 +62,15 @@ class SyncService:
                 items_failed=result.items_failed,
                 details={"errors": result.errors} if result.errors else None,
             )
+
+            if result.documents:
+                for doc in result.documents:
+                    await self.document_service.create_document(
+                        organization_id=organization_id,
+                        source_type=connector.connector_type,
+                        connector_id=connector_id,
+                        doc=doc,
+                    )
 
             await self.db.flush()
             return result
@@ -88,9 +98,9 @@ class SyncService:
 
     def _determine_sync_status(self, result: SyncResult) -> str:
         """Determine the overall sync status from results."""
-        if result.items_failed == 0 and result.items_processed > 0:
-            return "completed"
-        elif result.items_processed == 0 and result.items_failed == 0:
+        if (result.items_failed == 0 and result.items_processed > 0) or (
+            result.items_processed == 0 and result.items_failed == 0
+        ):
             return "completed"
         elif result.items_failed > 0 and result.items_processed > 0:
             return "partial"
@@ -103,7 +113,7 @@ class SyncService:
         result = await self.db.execute(
             select(Connector).where(
                 Connector.organization_id == organization_id,
-                Connector.is_connected == True,
+                Connector.is_connected == True,  # noqa: E712
             )
         )
         return list(result.scalars().all())

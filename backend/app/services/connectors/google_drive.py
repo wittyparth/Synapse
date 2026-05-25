@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -194,24 +193,44 @@ def _file_to_document(file_data: dict[str, Any], content: str = "") -> Connector
     )
 
 
-def _decode_jwt_payload(token: str) -> dict[str, Any]:
-    """Decode the payload of a JWT without verification.
+_cached_certs: dict[str, str] = {}
+_cached_certs_timestamp: datetime | None = None
 
-    Used only to extract claims before verifying the signature against
-    Google's public keys.
-    """
-    parts = token.split(".")
-    if len(parts) != 3:
-        raise ValueError("Invalid JWT format: expected 3 parts")
 
-    payload_b64 = parts[1]
-    # Add padding if needed
-    padding = 4 - len(payload_b64) % 4
-    if padding != 4:
-        payload_b64 += "=" * padding
+def _fetch_google_public_keys() -> dict[str, str]:
+    """Fetch Google's current public keys from JWKS, cached for 1 hour."""
+    global _cached_certs, _cached_certs_timestamp
+    now = datetime.now(UTC)
+    if (
+        _cached_certs
+        and _cached_certs_timestamp is not None
+        and (now - _cached_certs_timestamp).total_seconds() < 3600
+    ):
+        return _cached_certs
 
-    payload_bytes = base64.urlsafe_b64decode(payload_b64)
-    return json.loads(payload_bytes)
+    try:
+        import httpx
+
+        response = httpx.get(GOOGLE_CERTS_URL, timeout=10)
+        response.raise_for_status()
+        certs_data = response.json()
+
+        keys: dict[str, str] = {}
+        for key_info in certs_data.get("keys", []):
+            kid = key_info.get("kid")
+            if kid:
+                import jwt as pyjwt
+
+                public_key = pyjwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(key_info))
+                keys[kid] = public_key  # type: ignore[assignment]
+
+        _cached_certs = keys
+        _cached_certs_timestamp = now
+        return keys
+
+    except (httpx.HTTPError, json.JSONDecodeError, Exception) as exc:
+        logger.warning("Failed to fetch Google public keys: %s", exc)
+        return _cached_certs if _cached_certs else {}
 
 
 class GoogleDriveConnector(BaseConnector):
@@ -716,7 +735,7 @@ class GoogleDriveConnector(BaseConnector):
             result.errors.append(str(exc))
 
         # Attach documents for downstream processing
-        result._documents = documents  # type: ignore[attr-defined]
+        result.documents = documents
 
         logger.info(
             "Google Drive full sync complete: found=%s processed=%s failed=%s",
@@ -822,7 +841,7 @@ class GoogleDriveConnector(BaseConnector):
                 result.errors = []
             result.errors.append(str(exc))
 
-        result._documents = documents  # type: ignore[attr-defined]
+        result.documents = documents
 
         logger.info(
             "Google Drive incremental sync complete: found=%s processed=%s failed=%s",
@@ -954,71 +973,67 @@ class GoogleDriveConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     def verify_webhook_signature(self, payload: bytes, signature: str, secret: str) -> bool:
-        """Verify a Google Cloud Pub/Sub push message via JWT validation.
+        """Verify a Google Cloud Pub/Sub push message via JWT RS256 signature.
 
-        Google Pub/Sub push subscriptions authenticate messages using a
-        Bearer JWT signed by Google's service account. The ``signature``
-        parameter should be the full Authorization header value
-        (``Bearer <jwt>``).
-
-        Verification steps:
-        1. Extract the JWT from the Bearer token.
-        2. Decode the header to find the key ID (kid).
-        3. Fetch Google's public certificates to find the matching key.
-        4. Verify the JWT signature using the public key.
-        5. Validate claims: issuer, audience, expiration.
-
-        The ``secret`` parameter is the expected audience (the push
-        endpoint URL configured in the Pub/Sub subscription).
-
-        Note: Full cryptographic JWT verification requires an RSA library.
-        This implementation validates the token structure, claims, and
-        expiration. For production, integrate ``google-auth`` or
-        ``PyJWT`` with RS256 verification.
+        Uses PyJWT to cryptographically verify the JWT signature against
+        Google's public keys fetched from the JWKS endpoint.
         """
         if not signature:
             return False
 
-        # Extract Bearer token
         token = signature
         if signature.lower().startswith("bearer "):
             token = signature[7:]
 
+        import jwt as _jwt
+
         try:
-            payload_data = _decode_jwt_payload(token)
-        except (ValueError, json.JSONDecodeError) as exc:
-            logger.warning("Failed to decode Pub/Sub JWT: %s", exc)
-            return False
-
-        # Validate issuer
-        issuer = payload_data.get("iss", "")
-        valid_issuers = {"https://accounts.google.com", "accounts.google.com"}
-        if issuer not in valid_issuers:
-            logger.warning("Invalid JWT issuer: %s", issuer)
-            return False
-
-        # Validate expiration
-        exp = payload_data.get("exp")
-        if exp is not None:
-            now = datetime.now(UTC).timestamp()
-            if now > int(exp):
-                logger.warning("JWT has expired: exp=%s, now=%s", exp, now)
+            header = _jwt.get_unverified_header(token)
+            kid = header.get("kid")
+            if not kid:
+                logger.warning("Pub/Sub JWT missing key ID (kid)")
                 return False
 
-        # Validate audience if secret (expected audience) is provided
-        if secret:
-            aud = payload_data.get("aud", "")
-            if not secrets.compare_digest(str(aud), secret):
-                logger.warning("JWT audience mismatch: expected=%s, got=%s", secret, aud)
+            public_keys = _fetch_google_public_keys()
+            public_key = public_keys.get(kid)
+            if not public_key:
+                logger.warning("No matching public key for JWT kid: %s", kid)
                 return False
 
-        # Validate email claim (Google service account)
-        email = payload_data.get("email", "")
-        if email and not email.endswith("@gserviceaccount.com"):
-            logger.warning("Unexpected JWT email claim: %s", email)
-            return False
+            audience = secret if secret else None
+            verified = _jwt.decode(
+                token,
+                public_key,
+                algorithms=["RS256"],
+                audience=audience,
+                options={
+                    "verify_signature": True,
+                    "require": ["exp", "iss"],
+                    "verify_exp": True,
+                },
+            )
 
-        return True
+            valid_issuers = {"https://accounts.google.com", "accounts.google.com"}
+            if verified.get("iss") not in valid_issuers:
+                logger.warning("Invalid Pub/Sub JWT issuer: %s", verified.get("iss"))
+                return False
+
+            email = verified.get("email", "")
+            if email and not email.endswith("@gserviceaccount.com"):
+                logger.warning("Unexpected JWT email claim: %s", email)
+                return False
+
+            return True
+
+        except _jwt.ExpiredSignatureError:
+            logger.warning("Pub/Sub JWT has expired")
+            return False
+        except _jwt.InvalidTokenError as exc:
+            logger.warning("Pub/Sub JWT signature verification failed: %s", exc)
+            return False
+        except Exception as exc:
+            logger.warning("Pub/Sub JWT verification error: %s", exc)
+            return False
 
     async def process_webhook(self, payload: dict[str, Any], headers: dict[str, str]) -> SyncResult:
         """Process a Google Cloud Pub/Sub push notification.
