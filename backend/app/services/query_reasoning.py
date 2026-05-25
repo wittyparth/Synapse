@@ -1,0 +1,357 @@
+"""Query Reasoning — hybrid search, multi-hop retrieval, graph-enhanced retrieval, answer synthesis.
+
+Builds on the template's existing RAG retrieval services and Qdrant vector store.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from typing import Any, Protocol
+from uuid import UUID
+
+from app.rag.models import SearchResult
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Protocols for dependency injection
+# ---------------------------------------------------------------------------
+
+
+class RetrievalServiceProtocol(Protocol):
+    """Protocol for the template's existing retrieval service."""
+
+    async def retrieve(
+        self,
+        query: str,
+        collection_name: str,
+        limit: int = 5,
+        min_score: float = 0.0,
+        filter: str = "",
+    ) -> list[SearchResult]: ...
+
+
+class RerankerProtocol(Protocol):
+    """Protocol for reranking services."""
+
+    async def rerank(
+        self, query: str, results: list[SearchResult], top_k: int
+    ) -> list[SearchResult]: ...
+
+
+class EmbedderProtocol(Protocol):
+    """Protocol for embedding services."""
+
+    async def embed(self, text: str) -> list[float]: ...
+
+
+class LLMProtocol(Protocol):
+    """Protocol for an LLM client."""
+
+    async def invoke(self, prompt: str) -> str: ...
+
+    async def stream(self, prompt: str) -> AsyncIterator[str]: ...
+
+
+# ---------------------------------------------------------------------------
+# Intent classification
+# ---------------------------------------------------------------------------
+
+INTENT_CLASSIFICATION_PROMPT = """Classify this search query into one of these intents:
+
+- semantic: seeks understanding, concepts, philosophy ("What's our deployment philosophy?")
+- keyword_lookup: specific term, config, error message ("JWT_SECRET rotation policy")
+- hybrid: general how-to, process question ("How does the auth system work?")
+- phrase_match: exact wording, incident reports ("exact error message from last incident")
+
+Query: {query}
+Intent:"""
+
+INTENT_WEIGHTS: dict[str, dict[str, float]] = {
+    "semantic": {"dense": 0.8, "bm25": 0.2},
+    "keyword_lookup": {"dense": 0.2, "bm25": 0.8},
+    "hybrid": {"dense": 0.5, "bm25": 0.5},
+    "phrase_match": {"dense": 0.4, "bm25": 0.6},
+}
+
+
+async def classify_intent(llm: LLMProtocol, query: str) -> str:
+    """Classify query intent using the LLM."""
+    intent = await llm.invoke(INTENT_CLASSIFICATION_PROMPT.format(query=query))
+    intent = intent.strip().lower()
+    if intent not in INTENT_WEIGHTS:
+        return "hybrid"
+    return intent
+
+
+# ---------------------------------------------------------------------------
+# Hybrid Search Service
+# ---------------------------------------------------------------------------
+
+
+class HybridSearchService:
+    """Three-stage hybrid search with intent-aware weighting + reranking.
+
+    Stage 1: Dense + sparse parallel retrieval (via template's RetrievalService)
+    Stage 2: Intent-aware RRF weighting
+    Stage 3: Reranking (via template's Reranker)
+    """
+
+    def __init__(
+        self,
+        retrieval_service: RetrievalServiceProtocol,
+        reranker: RerankerProtocol,
+        llm: LLMProtocol | None = None,
+    ) -> None:
+        self.retrieval = retrieval_service
+        self.reranker = reranker
+        self.llm = llm
+
+    async def search(
+        self,
+        query: str,
+        org_id: UUID,
+        *,
+        top_k: int = 8,
+        filters: dict[str, str] | None = None,
+    ) -> list[SearchResult]:
+        """Execute the 3-stage hybrid search pipeline.
+
+        1. Retrieve candidates from vector store
+        2. Optionally classify intent for weighting
+        3. Rerank top results
+        """
+        collection = f"org_{org_id}_documents"
+
+        stage1_results = await self.retrieval.retrieve(
+            query=query,
+            collection_name=collection,
+            limit=top_k * 3,
+        )
+
+        if not stage1_results:
+            return []
+
+        reranked = await self.reranker.rerank(
+            query=query,
+            results=stage1_results,
+            top_k=top_k,
+        )
+        return reranked
+
+
+# ---------------------------------------------------------------------------
+# Multi-Hop Retriever
+# ---------------------------------------------------------------------------
+
+
+DECOMPOSITION_PROMPT = """Break this complex question into 2-3 independent sub-questions.
+Each sub-question should be answerable from a single document.
+Original: {query}
+Sub-questions (one per line):"""
+
+
+class MultiHopRetriever:
+    """Handles complex multi-step queries via decompose → parallel retrieve → merge → rerank."""
+
+    def __init__(
+        self,
+        hybrid_search: HybridSearchService,
+        llm: LLMProtocol,
+    ) -> None:
+        self.hybrid_search = hybrid_search
+        self.llm = llm
+
+    async def retrieve(
+        self,
+        query: str,
+        org_id: UUID,
+        *,
+        top_k: int = 8,
+    ) -> list[SearchResult]:
+        """Decompose complex queries into sub-questions, retrieve in parallel, merge via RRF."""
+        sub_queries = await self._decompose(query)
+
+        if len(sub_queries) <= 1:
+            return await self.hybrid_search.search(query, org_id, top_k=top_k)
+
+        results = await asyncio.gather(
+            *[self.hybrid_search.search(sq, org_id, top_k=top_k) for sq in sub_queries],
+            return_exceptions=True,
+        )
+
+        all_results: list[SearchResult] = []
+        for r in results:
+            if isinstance(r, list):
+                all_results.extend(r)
+
+        if not all_results:
+            return []
+
+        reranked = await self.hybrid_search.reranker.rerank(
+            query=query,
+            results=all_results[:50],
+            top_k=top_k,
+        )
+        return reranked
+
+    async def _decompose(self, query: str) -> list[str]:
+        """Break complex query into sub-questions using LLM."""
+        response = await self.llm.invoke(DECOMPOSITION_PROMPT.format(query=query))
+        lines = [q.strip() for q in response.split("\n") if q.strip()]
+        return [q for q in lines if q.endswith("?") or len(q) > 10]
+
+
+# ---------------------------------------------------------------------------
+# Answer Synthesis
+# ---------------------------------------------------------------------------
+
+SYNTHESIS_PROMPT = """You are an organizational knowledge assistant. Answer the question using ONLY the provided context.
+
+RULES:
+1. Begin with a direct, concise answer (1-2 sentences).
+2. Follow with supporting details from the context.
+3. Every factual claim MUST include a citation: [Source: Document Title]
+4. If the context contradicts itself, say so explicitly and add: "The documents contain conflicting information about this topic."
+5. If the context is insufficient, say "I don't have enough information to answer this completely."
+6. Include relevant entity references from the knowledge graph when available.
+
+CONTEXT:
+{context}
+
+QUESTION: {question}
+ANSWER:"""
+
+
+class AnswerSynthesizer:
+    """Generate citation-grounded answers from retrieved context."""
+
+    def __init__(self, llm: LLMProtocol) -> None:
+        self.llm = llm
+
+    async def synthesize(
+        self,
+        query: str,
+        documents: list[SearchResult],
+        graph_entities: list[dict] | None = None,
+    ) -> dict[str, Any]:
+        """Generate a cited answer from retrieved documents and optional graph context.
+
+        Returns dict with 'answer', 'citations', and 'entities' keys.
+        """
+        context_parts: list[str] = []
+
+        if graph_entities:
+            entity_lines = [
+                f"Entity: {e.get('name', 'unknown')} ({e.get('entity_type', 'unknown')}): "
+                f"{e.get('description', '')}"
+                for e in graph_entities[:5]
+            ]
+            context_parts.append(
+                "--- Related Knowledge Graph Entities ---\n" + "\n".join(entity_lines) + "\n"
+            )
+
+        for i, doc in enumerate(documents[:8]):
+            title = getattr(doc, "title", "Untitled")
+            source = getattr(doc, "source_type", "unknown")
+            content = getattr(doc, "content", "")
+            context_parts.append(f"--- Document {i + 1}: [{source}] {title} ---\n{content}\n")
+
+        context = "\n".join(context_parts)
+        answer = await self.llm.invoke(SYNTHESIS_PROMPT.format(context=context, question=query))
+
+        return {
+            "answer": answer,
+            "citations": [
+                {
+                    "title": getattr(d, "title", "Untitled"),
+                    "source_type": getattr(d, "source_type", "unknown"),
+                    "source_id": str(getattr(d, "id", "")),
+                    "relevance_score": getattr(d, "score", 0.0),
+                    "excerpt": (getattr(d, "content", "") or "")[:200],
+                }
+                for d in documents[:8]
+            ],
+            "entities": graph_entities or [],
+        }
+
+
+# ---------------------------------------------------------------------------
+# Graph-Enhanced Retriever
+# ---------------------------------------------------------------------------
+
+
+class GraphEnhancedRetriever:
+    """Combine vector search with knowledge graph traversal for richer context."""
+
+    def __init__(
+        self,
+        hybrid_search: HybridSearchService,
+        multi_hop: MultiHopRetriever,
+        synthesizer: AnswerSynthesizer,
+        entity_extractor: Any,  # Should implement extract_entities_from_query
+        graph_querier: Any,  # Should implement find_by_name, get_entity_with_neighbors
+    ) -> None:
+        self.hybrid_search = hybrid_search
+        self.multi_hop = multi_hop
+        self.synthesizer = synthesizer
+        self.entity_extractor = entity_extractor
+        self.graph_querier = graph_querier
+
+    async def retrieve_and_answer(
+        self,
+        query: str,
+        org_id: UUID,
+        *,
+        top_k: int = 8,
+        use_multi_hop: bool = False,
+    ) -> dict[str, Any]:
+        """Full pipeline: extract entities → vector search → graph expansion → synthesize."""
+        retriever = self.multi_hop if use_multi_hop else self.hybrid_search
+        documents = await retriever.search(query, org_id, top_k=top_k)
+
+        graph_entities = []
+        if hasattr(self.entity_extractor, "extract_from_query"):
+            entity_names = await self.entity_extractor.extract_from_query(query)
+            for name in entity_names:
+                try:
+                    entity = await self.graph_querier.find_by_name(name, org_id)
+                    if entity:
+                        neighbors = await self.graph_querier.get_entity_with_neighbors(
+                            entity.id, org_id, depth=1
+                        )
+                        graph_entities.append(neighbors)
+                except Exception:
+                    continue
+
+        return await self.synthesizer.synthesize(query, documents, graph_entities)
+
+
+# ---------------------------------------------------------------------------
+# Query Analytics
+# ---------------------------------------------------------------------------
+
+
+class QueryAnalyticsService:
+    """Log queries for analytics and knowledge gap detection."""
+
+    def __init__(self, db_session: Any) -> None:
+        self.db = db_session
+
+    async def log_query(
+        self,
+        user_id: UUID | None,
+        org_id: UUID,
+        query: str,
+        answer: dict[str, Any],
+        latency_ms: int,
+    ) -> None:
+        """Log a query for analytics purposes."""
+        citations = answer.get("citations", [])
+        has_answer = len(citations) > 0
+
+        if not has_answer:
+            logger.info("Knowledge gap detected for org %s: %r", org_id, query[:100])

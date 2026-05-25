@@ -85,7 +85,7 @@ class CohereReranker(BaseReranker):
 
                 self._client = AsyncClient(api_key=self.api_key)
             except ImportError:
-                raise ImportError("cohere package not installed. Install with: pip install cohere")
+                raise ImportError("cohere package not installed. Install with: pip install cohere") from None
         return self._client
 
     @property
@@ -165,12 +165,11 @@ class CohereReranker(BaseReranker):
             logger.warning("[RERANKER] Cohere API key not set, reranker will be disabled")
             return
 
-        # Just verify we can import the client
-        try:
-            from cohere import AsyncClient
+        import importlib
 
-            logger.info(f"[RERANKER] Cohere reranker configured with model: {self.model}")
-        except ImportError:
+        if importlib.util.find_spec("cohere"):
+            logger.info("[RERANKER] Cohere reranker configured with model: %s", self.model)
+        else:
             logger.warning("[RERANKER] cohere package not installed")
 
 

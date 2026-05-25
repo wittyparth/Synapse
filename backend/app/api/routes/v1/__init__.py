@@ -15,6 +15,7 @@ from app.api.routes.v1 import files
 from app.api.routes.v1.knowledge import entities as knowledge_entities
 from app.api.routes.v1.decisions import endpoints as decision_endpoints
 from app.api.routes.v1.conflicts import endpoints as conflict_endpoints
+from app.api.routes.v1 import search as search_routes
 
 v1_router = APIRouter()
 
@@ -72,6 +73,13 @@ v1_router.include_router(
     conflict_endpoints.router,
     prefix="/conflicts",
     tags=["conflicts"],
+)
+
+# Query reasoning / search routes
+v1_router.include_router(
+    search_routes.router,
+    prefix="/search",
+    tags=["search"],
 )
 
 # Admin: conversation browser + user listing

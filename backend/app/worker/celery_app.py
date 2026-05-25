@@ -48,3 +48,13 @@ celery_app.conf.beat_schedule["rag-sync-check"] = {
     "task": "app.worker.tasks.rag_tasks.check_scheduled_syncs",
     "schedule": 60.0,  # Every 60 seconds
 }
+
+celery_app.conf.beat_schedule["nightly-consolidation"] = {
+    "task": "app.worker.tasks.agent_tasks.nightly_consolidation",
+    "schedule": 86400.0,  # Daily
+}
+
+celery_app.conf.beat_schedule["staleness-check-daily"] = {
+    "task": "app.worker.tasks.agent_tasks.staleness_check",
+    "schedule": 86400.0,  # Daily
+}

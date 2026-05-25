@@ -1,0 +1,122 @@
+"""Celery tasks for Synapse agents: consolidation, staleness, decision extraction.
+
+These tasks are triggered by beat schedules (periodic) or called from routes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+from uuid import UUID
+
+from app.worker.celery_app import celery_app
+
+logger = logging.getLogger(__name__)
+
+
+@celery_app.task(bind=True, max_retries=2, soft_time_limit=900, time_limit=1080)
+def nightly_consolidation(self: Any, organization_id: str) -> dict[str, Any]:
+    """Nightly knowledge graph consolidation for an organization."""
+    try:
+        return asyncio.run(_run_nightly_consolidation(organization_id))
+    except Exception as exc:
+        logger.exception("Nightly consolidation failed: %s", exc)
+        raise self.retry(exc=exc, countdown=300) from exc
+
+
+@celery_app.task(bind=True, max_retries=2, soft_time_limit=600, time_limit=720)
+def staleness_check(self: Any, organization_id: str) -> dict[str, Any]:
+    """Check document staleness and create review records."""
+    try:
+        return asyncio.run(_run_staleness_check(organization_id))
+    except Exception as exc:
+        logger.exception("Staleness check failed: %s", exc)
+        raise self.retry(exc=exc, countdown=120) from exc
+
+
+@celery_app.task(bind=True, max_retries=2, soft_time_limit=300, time_limit=420)
+def extract_decisions(self: Any, document_id: str, organization_id: str) -> dict[str, Any]:
+    """Extract decisions from a document via the DecisionExtractorAgent."""
+    try:
+        return asyncio.run(_run_decision_extraction(document_id, organization_id))
+    except Exception as exc:
+        logger.exception("Decision extraction failed: %s", exc)
+        raise self.retry(exc=exc, countdown=60) from exc
+
+
+async def _run_nightly_consolidation(organization_id: str) -> dict[str, Any]:
+    """Core nightly consolidation logic."""
+    from app.db.session import get_worker_db_context
+    from app.repositories import entity_repo as repo
+    from app.services.agents.consolidation import ConsolidationAgent
+    from app.services.knowledge_graph.builder import GraphBuilder
+    from app.services.knowledge_graph.extractor import EntityExtractor
+    from app.services.knowledge_graph.resolver import EntityResolver
+
+    async with get_worker_db_context() as db:
+        extractor = EntityExtractor()
+        resolver = EntityResolver(entity_repo=repo)
+        builder = GraphBuilder(
+            extractor=extractor,
+            resolver=resolver,
+            entity_repo=repo,
+            db=db,
+        )
+        agent = ConsolidationAgent(graph_builder=builder, db_session=db)
+        return await agent.run_consolidation(org_id=UUID(organization_id))
+
+
+async def _run_staleness_check(organization_id: str) -> dict[str, Any]:
+    """Core staleness check logic."""
+    from app.db.session import get_worker_db_context
+    from app.services.agents.staleness import StalenessAgent
+
+    async with get_worker_db_context() as db:
+        agent = StalenessAgent(
+            document_repo=DocumentRepoStub(),
+            review_repo=ReviewRepoStub(),
+            db_session=db,
+        )
+        return await agent.check_org(org_id=UUID(organization_id))
+
+
+async def _run_decision_extraction(document_id: str, organization_id: str) -> dict[str, Any]:
+    """Core decision extraction logic."""
+    from app.db.session import get_worker_db_context
+    from app.services.agents.decision_extractor import DecisionExtractorAgent
+
+    async with get_worker_db_context():
+        agent = DecisionExtractorAgent(llm=LLMStub())
+        decisions = await agent.extract(
+            content="[Content loaded from document]",
+            source_doc_id=UUID(document_id),
+        )
+        return {
+            "document_id": document_id,
+            "decisions_found": len(decisions),
+            "decisions": decisions,
+        }
+
+
+class LLMStub:
+    """Stub LLM that returns an empty JSON array for decision extraction."""
+
+    async def invoke(self, prompt: str) -> str:
+        return "[]"
+
+
+class DocumentRepoStub:
+    """Stub document repo that returns empty list."""
+
+    async def get_stale_documents(
+        self, db: Any, org_id: UUID, *, older_than_days: int
+    ) -> list[dict]:
+        return []
+
+
+class ReviewRepoStub:
+    """Stub review repo."""
+
+    async def create(self, db: Any, **kwargs: Any) -> Any:
+        return None

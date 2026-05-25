@@ -1,0 +1,756 @@
+"""Conflict Detection LangGraph agent.
+
+Detects contradictions between incoming documents and existing knowledge
+using a multi-stage LangGraph StateGraph with interrupt() for HITL.
+
+Pipeline: extract claims → vector search similar claims → LLM contradiction
+detection → severity scoring → routing (auto-store / HITL) → alerts.
+
+Usage:
+    agent = ConflictDetectionAgent(llm, conflict_service, embedder, qdrant_client)
+    state = await agent.run(new_document_id, content, org_id)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from enum import StrEnum
+from typing import Annotated, Any, Protocol
+from uuid import UUID
+
+from langgraph.graph import END
+from langgraph.graph.message import add_messages
+from langgraph.types import Command, interrupt
+from typing_extensions import TypedDict
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Prompts
+# ---------------------------------------------------------------------------
+
+CLAIM_EXTRACTION_PROMPT = """Extract factual claims from this document.
+A claim is a statement of fact that could be true or false.
+For each claim, provide:
+
+- claim: the factual statement (one sentence)
+- subject: what entity/system/process the claim is about
+- predicate: what is being claimed about the subject
+- certainty: how confidently stated (definitive / tentative / ambiguous)
+
+Return a JSON array of objects with fields: claim, subject, predicate, certainty.
+
+Document:
+{content}
+
+Claims JSON:"""
+
+CONTRADICTION_PROMPT = """Compare these two claims and determine if they contradict.
+
+Claim A: {claim_a}
+Source A: {source_a} ({date_a})
+
+Claim B: {claim_b}
+Source B: {source_b} ({date_b})
+
+Answer with one of:
+- CONTRADICTION: they cannot both be true
+- PARTIAL: they conflict on some aspects but could both be partially true
+- TEMPORAL: claim A may have been true when written, but B reflects a change
+- NO_CONFLICT: they are compatible or about different things
+- INSUFFICIENT: not enough context to determine
+
+Then provide:
+- explanation: why they conflict or don't (1-2 sentences)
+- severity: low | medium | high | critical
+- resolution_suggestion: how to resolve (1 sentence)
+
+Return JSON with: type, explanation, severity, resolution_suggestion."""
+
+# ---------------------------------------------------------------------------
+# Protocols
+# ---------------------------------------------------------------------------
+
+
+class LLMProtocol(Protocol):
+    """Protocol for an LLM client."""
+
+    async def invoke(self, prompt: str) -> str: ...
+
+
+class EmbedderProtocol(Protocol):
+    """Protocol for an embedding service."""
+
+    async def embed(self, text: str | list[str]) -> list[float] | list[list[float]]: ...
+
+
+class ConflictServiceProtocol(Protocol):
+    """Protocol for the conflict service."""
+
+    async def create(self, data: Any) -> dict: ...
+
+    async def get(self, conflict_id: UUID) -> dict: ...
+
+    async def update(self, conflict_id: UUID, data: Any) -> dict: ...
+
+
+# ---------------------------------------------------------------------------
+# Severity enums
+# ---------------------------------------------------------------------------
+
+
+class Severity(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+SEVERITY_RULES: dict[str, str] = {
+    "critical": "Contradicts an active decision OR affects security/compliance",
+    "high": "Contradicts a recent document (< 90 days) from a different source",
+    "medium": "Contradicts older content OR from same source (self-contradiction)",
+    "low": "Semantic ambiguity — could be different contexts or interpretations",
+}
+
+# ---------------------------------------------------------------------------
+# Agent State
+# ---------------------------------------------------------------------------
+
+
+class ConflictAgentState(TypedDict):
+    """State for the conflict detection graph."""
+
+    # Accumulated messages for traceability
+    messages: Annotated[list, add_messages]
+    # Input
+    new_document_id: UUID
+    new_document_content: str
+    organization_id: UUID
+    # Extracted claims
+    claims: list[dict]
+    # Similar existing claims (from vector search)
+    similar_claims: list[dict]
+    # Contradictions found
+    contradictions: list[dict]
+    # Routing
+    has_contradictions: bool
+    highest_severity: str
+    requires_approval: bool
+    # HITL
+    approval_decision: str | None
+    # Output
+    conflict_ids: list[UUID]
+    alert_sent: bool
+
+
+# ---------------------------------------------------------------------------
+# Claim Extractor
+# ---------------------------------------------------------------------------
+
+
+class ClaimExtractor:
+    """Extract factual claims from an incoming document."""
+
+    def __init__(self, llm: LLMProtocol) -> None:
+        self.llm = llm
+
+    async def extract(self, content: str) -> list[dict]:
+        """Extract structured claims from document content.
+
+        Args:
+            content: Raw document text (truncated to 8000 chars).
+
+        Returns:
+            List of claim dicts with claim, subject, predicate, certainty.
+        """
+        truncated = content[:8000]
+        response = await self.llm.invoke(CLAIM_EXTRACTION_PROMPT.format(content=truncated))
+        claims = self._parse(response)
+        logger.info("Extracted %d claims from document", len(claims))
+        return claims
+
+    def _parse(self, response: str) -> list[dict]:
+        """Parse LLM JSON response into claim dicts."""
+        try:
+            data = json.loads(response)
+            if isinstance(data, list):
+                return data
+            if isinstance(data, dict) and "claims" in data:
+                return data["claims"]
+        except json.JSONDecodeError:
+            pass
+
+        # Fallback: find JSON array
+        match = re.search(r"\[.*?\]", response, re.DOTALL)
+        if match:
+            try:
+                data = json.loads(match.group())
+                if isinstance(data, list):
+                    return data
+            except json.JSONDecodeError:
+                pass
+
+        logger.warning("Failed to parse claim extraction response: %.200s", response)
+        return []
+
+
+# ---------------------------------------------------------------------------
+# Similar Claim Finder (vector search stub)
+# ---------------------------------------------------------------------------
+
+
+class SimilarClaimFinder:
+    """Find semantically similar claims in the knowledge graph via Qdrant."""
+
+    def __init__(
+        self,
+        embedder: EmbedderProtocol,
+        qdrant_client: Any,
+        collection_prefix: str = "org_",
+    ) -> None:
+        self.embedder = embedder
+        self.qdrant = qdrant_client
+        self.collection_prefix = collection_prefix
+
+    async def find(self, claims: list[dict], org_id: UUID) -> list[dict]:
+        """Vector search for similar existing claims.
+
+        For each new claim, embeds it and searches Qdrant for similar claims
+        in the org's claims collection.
+
+        Args:
+            claims: List of extracted claim dicts.
+            org_id: Organization ID for scoping the search.
+
+        Returns:
+            List of similar claim dicts found, each annotated with
+            'source_claim_index' to link back to the originating new claim.
+        """
+        collection = f"{self.collection_prefix}{org_id}_claims"
+        all_similar: list[dict] = []
+
+        for idx, claim in enumerate(claims):
+            search_text = f"{claim.get('subject', '')}: {claim.get('predicate', '')}"
+            embedding = await self.embedder.embed(search_text)
+
+            try:
+                search_result = self.qdrant.search(
+                    collection_name=collection,
+                    query_vector=embedding if isinstance(embedding, list) else list(embedding),
+                    limit=5,
+                    score_threshold=0.75,
+                    query_filter=None,
+                )
+                for hit in search_result:
+                    payload = hit.payload or {}
+                    payload["relevance_score"] = hit.score
+                    payload["source_claim_index"] = idx
+                    all_similar.append(payload)
+            except Exception as exc:
+                logger.warning("Qdrant search failed for claim %d: %s", idx, exc)
+                continue
+
+        return all_similar
+
+
+# ---------------------------------------------------------------------------
+# Contradiction Detector
+# ---------------------------------------------------------------------------
+
+
+class ContradictionDetector:
+    """Compare new claims with existing claims to detect contradictions."""
+
+    def __init__(self, llm: LLMProtocol) -> None:
+        self.llm = llm
+
+    async def detect(
+        self,
+        claims: list[dict],
+        similar_claims: list[dict],
+    ) -> list[dict]:
+        """Compare each new claim against similar existing claims.
+
+        Args:
+            claims: Newly extracted claims.
+            similar_claims: Existing claims found via vector search.
+
+        Returns:
+            List of contradiction dicts with type, explanation, severity.
+        """
+        contradictions: list[dict] = []
+        seen_pairs: set[tuple[int, int]] = set()
+
+        for sim in similar_claims:
+            claim_idx = sim.get("source_claim_index")
+            if claim_idx is None or claim_idx >= len(claims):
+                continue
+            claim = claims[claim_idx]
+
+            pair_key = (claim_idx, hash(str(sim.get("id", ""))))
+            if pair_key in seen_pairs:
+                continue
+            seen_pairs.add(pair_key)
+
+            result = await self._compare(
+                claim_a=claim,
+                source_a="incoming document",
+                date_a="present",
+                claim_b=sim,
+                source_b=sim.get("source_type", "existing knowledge"),
+                date_b=sim.get("created_at", "unknown"),
+            )
+
+            if result.get("type") in ("CONTRADICTION", "PARTIAL", "TEMPORAL"):
+                contradictions.append(
+                    {
+                        "type": result["type"],
+                        "explanation": result.get("explanation", ""),
+                        "severity": result.get("severity", "medium"),
+                        "resolution_suggestion": result.get("resolution_suggestion"),
+                        "source_a_claim": claim,
+                        "source_b_claim": sim,
+                        "source_a_index": claim_idx,
+                    }
+                )
+
+        logger.info("Detected %d contradictions", len(contradictions))
+        return contradictions
+
+    async def _compare(self, **kwargs: str) -> dict:
+        """Compare two claims via LLM."""
+        prompt = CONTRADICTION_PROMPT.format(**kwargs)
+        response = await self.llm.invoke(prompt)
+        return self._parse_comparison(response)
+
+    def _parse_comparison(self, response: str) -> dict:
+        """Parse LLM JSON response for contradiction comparison."""
+        try:
+            data = json.loads(response)
+            if isinstance(data, dict):
+                return data
+        except json.JSONDecodeError:
+            pass
+
+        match = re.search(r"\{.*?\}", response, re.DOTALL)
+        if match:
+            try:
+                data = json.loads(match.group())
+                if isinstance(data, dict):
+                    return data
+            except json.JSONDecodeError:
+                pass
+
+        return {"type": "INSUFFICIENT", "explanation": "Failed to parse LLM response"}
+
+
+# ---------------------------------------------------------------------------
+# Severity Scorer
+# ---------------------------------------------------------------------------
+
+
+class SeverityScorer:
+    """Score overall severity from a list of contradictions."""
+
+    def score(self, contradictions: list[dict]) -> str:
+        """Calculate highest severity across all contradictions.
+
+        Returns: critical > high > medium > low.
+        """
+        if not contradictions:
+            return Severity.LOW
+
+        severities = {c.get("severity", "low") for c in contradictions}
+        for sev in (Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM):
+            if sev in severities:
+                return sev
+        return Severity.LOW
+
+    def requires_human_review(self, severity: str) -> bool:
+        """High and critical contradictions need human approval."""
+        return severity in (Severity.HIGH, Severity.CRITICAL)
+
+
+# ---------------------------------------------------------------------------
+# Graph Nodes
+# ---------------------------------------------------------------------------
+
+
+def node_conflict_routing(state: ConflictAgentState) -> Command:
+    """Route: HITL for high/critical, auto-store for low/medium, END for none."""
+    if not state["has_contradictions"]:
+        return Command(goto=END)
+
+    if state["requires_approval"]:
+        decision = interrupt(
+            {
+                "type": "conflict_approval",
+                "contradictions": state["contradictions"],
+                "severity": state["highest_severity"],
+                "question": "Approve creating conflict records and sending alerts?",
+            }
+        )
+        approved = bool(decision)
+        return Command(
+            update={"approval_decision": "approved" if approved else "denied"},
+            goto="create_conflict_records" if approved else END,
+        )
+
+    return Command(goto="create_conflict_records")
+
+
+# (Remaining graph nodes are defined inline in _build_graph via closure)
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Alert Service
+# ---------------------------------------------------------------------------
+
+
+class ConflictAlertServiceProtocol(Protocol):
+    """Protocol for the conflict alert service."""
+
+    async def send_batch(
+        self,
+        conflict_ids: list[UUID],
+        org_id: UUID,
+        severity: str,
+    ) -> bool: ...
+
+
+class ConflictAlertService:
+    """Multi-channel alert delivery for detected conflicts.
+
+    Channels: in-app notification, Slack webhook, email (critical), outbound webhook.
+    """
+
+    def __init__(
+        self,
+        db_session: Any,
+        notification_service: Any = None,
+        slack_webhook_fetcher: Any = None,
+        email_service: Any = None,
+        webhook_dispatcher: Any = None,
+    ) -> None:
+        self.db = db_session
+        self._notification = notification_service
+        self._slack_fetcher = slack_webhook_fetcher
+        self._email = email_service
+        self._webhook = webhook_dispatcher
+
+    async def send_batch(
+        self,
+        conflict_ids: list[UUID],
+        org_id: UUID,
+        severity: str,
+    ) -> bool:
+        """Send alerts for a batch of conflicts across configured channels.
+
+        Returns True if at least one channel succeeded.
+        """
+        sent_any = False
+
+        for cid in conflict_ids:
+            try:
+                if self._notification:
+                    await self._notification.create(
+                        org_id=org_id,
+                        title=f"Conflict detected (severity: {severity})",
+                        conflict_id=cid,
+                    )
+                    sent_any = True
+            except Exception as exc:
+                logger.warning("In-app notification failed for %s: %s", cid, exc)
+
+        try:
+            if severity in ("high", "critical") and self._slack_fetcher:
+                webhook_url = await self._slack_fetcher(org_id)
+                if webhook_url:
+                    await self._send_slack(webhook_url, conflict_ids, severity, org_id)
+                    sent_any = True
+        except Exception as exc:
+            logger.warning("Slack alert failed: %s", exc)
+
+        try:
+            if severity == "critical" and self._email:
+                await self._email.send_conflict_alert(conflict_ids, org_id)
+                sent_any = True
+        except Exception as exc:
+            logger.warning("Email alert failed: %s", exc)
+
+        try:
+            if self._webhook:
+                await self._webhook.dispatch(
+                    "conflict.detected",
+                    {"conflict_ids": [str(cid) for cid in conflict_ids], "severity": severity},
+                    org_id,
+                )
+                sent_any = True
+        except Exception as exc:
+            logger.warning("Webhook dispatch failed: %s", exc)
+
+        return sent_any
+
+    async def _send_slack(
+        self,
+        webhook_url: str,
+        conflict_ids: list[UUID],
+        severity: str,
+        org_id: UUID,
+    ) -> None:
+        """Send Slack alert via webhook (stub)."""
+        logger.info(
+            "Would send Slack alert for %d conflicts (severity=%s) to %s",
+            len(conflict_ids),
+            severity,
+            webhook_url[:40],
+        )
+
+
+# ---------------------------------------------------------------------------
+# Agent Orchestrator
+# ---------------------------------------------------------------------------
+
+
+class ConflictDetectionAgent:
+    """Full conflict detection pipeline as a LangGraph StateGraph.
+
+    Usage:
+        agent = ConflictDetectionAgent(
+            llm=llm,
+            conflict_service=conflict_service,
+            embedder=embedder,
+            alert_service=alert_service,
+        )
+        result = await agent.run(
+            document_id=UUID(...),
+            content="...",
+            organization_id=UUID(...),
+        )
+    """
+
+    def __init__(
+        self,
+        llm: LLMProtocol,
+        conflict_service: ConflictServiceProtocol,
+        embedder: EmbedderProtocol | None = None,
+        qdrant_client: Any = None,
+        alert_service: ConflictAlertServiceProtocol | None = None,
+    ) -> None:
+        self._llm = llm
+        self._conflict_service = conflict_service
+        self._alert_service = alert_service or ConflictAlertService(db_session=None)
+
+        self._extractor = ClaimExtractor(llm=llm)
+        self._detector = ContradictionDetector(llm=llm)
+        self._scorer = SeverityScorer()
+
+        if embedder and qdrant_client:
+            self._finder = SimilarClaimFinder(embedder=embedder, qdrant_client=qdrant_client)
+        else:
+            self._finder = None
+
+        self._graph = self._build_graph()
+
+    def _build_graph(self) -> Any:
+        """Build the conflict detection StateGraph.
+
+        Nodes:
+            extract_claims → find_similar_claims → detect_contradictions →
+            score_severity → conflict_routing → [create_conflict_records → send_alerts | END]
+        """
+        from langgraph.graph import StateGraph
+
+        graph = StateGraph(ConflictAgentState)
+
+        # Bind dependencies to node functions via closure
+        e = self._extractor
+        f = self._finder
+        d = self._detector
+        s = self._scorer
+        cs = self._conflict_service
+        a = self._alert_service
+
+        async def extract_claims(state: ConflictAgentState) -> dict:
+            claims = await e.extract(state["new_document_content"])
+            return {
+                "claims": claims,
+                "messages": [{"role": "system", "content": f"Extracted {len(claims)} claims."}],
+            }
+
+        async def find_similar_claims(state: ConflictAgentState) -> dict:
+            if f is None:
+                return {
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "Similar claim finder: skipped (not configured).",
+                        }
+                    ]
+                }
+            similar = await f.find(state["claims"], state["organization_id"])
+            return {
+                "similar_claims": similar,
+                "messages": [
+                    {"role": "system", "content": f"Found {len(similar)} similar existing claims."}
+                ],
+            }
+
+        async def detect_contradictions(state: ConflictAgentState) -> dict:
+            contradictions = await d.detect(state["claims"], state["similar_claims"])
+            has_contradictions = len(contradictions) > 0
+            return {
+                "contradictions": contradictions,
+                "has_contradictions": has_contradictions,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": f"Detected {len(contradictions)} contradictions."
+                        if has_contradictions
+                        else "No contradictions found.",
+                    }
+                ],
+            }
+
+        def score_severity(state: ConflictAgentState) -> dict:
+            highest = s.score(state["contradictions"])
+            requires = s.requires_human_review(highest)
+            return {
+                "highest_severity": highest,
+                "requires_approval": requires,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": f"Highest severity: {highest}. "
+                        f"{'Requires human approval.' if requires else 'Auto-store.'}",
+                    }
+                ],
+            }
+
+        async def create_conflict_records(state: ConflictAgentState) -> dict:
+            created: list[UUID] = []
+            from app.schemas.conflict import ConflictCreate
+
+            for contradiction in state["contradictions"]:
+                source_a = contradiction.get("source_a_claim", {})
+                source_b = contradiction.get("source_b_claim", {})
+                try:
+                    result = await cs.create(
+                        ConflictCreate(
+                            organization_id=state["organization_id"],
+                            title=f"Contradiction: {source_a.get('subject', 'unknown')} vs "
+                            f"{source_b.get('subject', 'unknown')}",
+                            description=contradiction.get("explanation", ""),
+                            severity=contradiction.get("severity", "medium"),
+                            status="open",
+                            source_a_type="document",
+                            source_a_id=state["new_document_id"],
+                            source_a_excerpt=source_a.get("claim", ""),
+                            source_b_type=source_b.get("source_type", "document"),
+                            source_b_id=source_b.get("source_id"),
+                            detection_method="agent",
+                        )
+                    )
+                    created.append(UUID(result["id"]))
+                except Exception as exc:
+                    logger.error("Failed to create conflict record: %s", exc)
+                    continue
+            return {
+                "conflict_ids": created,
+                "messages": [
+                    {"role": "system", "content": f"Created {len(created)} conflict records."}
+                ],
+            }
+
+        async def send_alerts(state: ConflictAgentState) -> dict:
+            if not state["conflict_ids"]:
+                return {"alert_sent": False}
+            alert_sent = await a.send_batch(
+                conflict_ids=state["conflict_ids"],
+                org_id=state["organization_id"],
+                severity=state["highest_severity"],
+            )
+            return {
+                "alert_sent": alert_sent,
+                "messages": [{"role": "system", "content": f"Alert sent: {alert_sent}"}],
+            }
+
+        graph.add_node("extract_claims", extract_claims)
+        graph.add_node("find_similar_claims", find_similar_claims)
+        graph.add_node("detect_contradictions", detect_contradictions)
+        graph.add_node("score_severity", score_severity)
+        graph.add_node("conflict_routing", node_conflict_routing)
+        graph.add_node("create_conflict_records", create_conflict_records)
+        graph.add_node("send_alerts", send_alerts)
+
+        graph.set_entry_point("extract_claims")
+        graph.add_conditional_edges(
+            "extract_claims",
+            lambda s: "find_similar_claims",
+        )
+        graph.add_conditional_edges(
+            "find_similar_claims",
+            lambda s: "detect_contradictions",
+        )
+        graph.add_conditional_edges(
+            "detect_contradictions",
+            lambda s: "score_severity",
+        )
+        graph.add_conditional_edges(
+            "score_severity",
+            lambda s: "conflict_routing",
+        )
+        graph.add_conditional_edges(
+            "create_conflict_records",
+            lambda s: "send_alerts",
+        )
+        graph.add_conditional_edges(
+            "send_alerts",
+            lambda s: END,
+        )
+
+        return graph.compile()
+
+    async def run(
+        self,
+        document_id: UUID,
+        content: str,
+        organization_id: UUID,
+    ) -> ConflictAgentState:
+        """Run the full conflict detection pipeline.
+
+        Args:
+            document_id: UUID of the incoming document.
+            content: Full text content of the document.
+            organization_id: Organization scope.
+
+        Returns:
+            Final ConflictAgentState with contradictions, conflict_ids, etc.
+        """
+        initial: ConflictAgentState = {
+            "messages": [],
+            "new_document_id": document_id,
+            "new_document_content": content,
+            "organization_id": organization_id,
+            "claims": [],
+            "similar_claims": [],
+            "contradictions": [],
+            "has_contradictions": False,
+            "highest_severity": "low",
+            "requires_approval": False,
+            "approval_decision": None,
+            "conflict_ids": [],
+            "alert_sent": False,
+        }
+
+        result = await self._graph.ainvoke(initial)
+        return result
+
+    @property
+    def graph(self) -> Any:
+        """Expose compiled graph for inspection/testing."""
+        return self._graph
