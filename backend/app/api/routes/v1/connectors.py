@@ -1,0 +1,333 @@
+"""Connector management routes."""
+
+import secrets
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Body, Query, status
+from sqlalchemy import delete, update
+
+from app.api.deps import CurrentUser, DBSession
+from app.core.exceptions import ValidationError
+from app.db.models.connector import Connector
+from app.schemas.connector import (
+    ConnectorRead,
+    ConnectorRunRead,
+    ConnectorType,
+    ConnectorUpdate,
+    SyncMode,
+    SyncStatus,
+)
+from app.services.connector_service import ConnectorService
+
+router = APIRouter()
+
+
+@router.post("", response_model=ConnectorRead, status_code=status.HTTP_201_CREATED)
+async def create_connector(
+    db: DBSession,
+    _: CurrentUser,
+    connector_type: ConnectorType = Body(...),
+    display_name: str | None = Body(None),
+    config: dict[str, Any] | None = Body(None),
+    organization_id: UUID = Query(...),
+) -> Any:
+    """Initialize a new connector."""
+    service = ConnectorService(db)
+    connector = await service.initialize_connector(
+        organization_id=organization_id,
+        connector_type=connector_type.value,
+        display_name=display_name,
+        config=config,
+    )
+    return ConnectorRead(
+        id=connector.id,
+        organization_id=connector.organization_id,
+        connector_type=ConnectorType(connector.connector_type),
+        display_name=connector.display_name,
+        config=connector.config,
+        is_connected=connector.is_connected,
+        last_sync_at=connector.last_sync_at,
+        last_sync_status=connector.last_sync_status,
+        last_error=connector.last_error,
+        created_at=connector.created_at,
+        updated_at=connector.updated_at,
+    )
+
+
+@router.get("", response_model=list[ConnectorRead])
+async def list_connectors(
+    db: DBSession,
+    _: CurrentUser,
+    organization_id: UUID = Query(...),
+) -> Any:
+    """List all connectors for an organization."""
+    service = ConnectorService(db)
+    connectors = await service.list_connectors(organization_id=organization_id)
+    return [
+        ConnectorRead(
+            id=c.id,
+            organization_id=c.organization_id,
+            connector_type=ConnectorType(c.connector_type),
+            display_name=c.display_name,
+            config=c.config,
+            is_connected=c.is_connected,
+            last_sync_at=c.last_sync_at,
+            last_sync_status=c.last_sync_status,
+            last_error=c.last_error,
+            created_at=c.created_at,
+            updated_at=c.updated_at,
+        )
+        for c in connectors
+    ]
+
+
+@router.get("/{connector_id}", response_model=ConnectorRead)
+async def get_connector(
+    connector_id: UUID,
+    db: DBSession,
+    _: CurrentUser,
+    organization_id: UUID = Query(...),
+) -> Any:
+    """Get a connector by ID."""
+    service = ConnectorService(db)
+    connector = await service.get_connector(connector_id, organization_id)
+    return ConnectorRead(
+        id=connector.id,
+        organization_id=connector.organization_id,
+        connector_type=ConnectorType(connector.connector_type),
+        display_name=connector.display_name,
+        config=connector.config,
+        is_connected=connector.is_connected,
+        last_sync_at=connector.last_sync_at,
+        last_sync_status=connector.last_sync_status,
+        last_error=connector.last_error,
+        created_at=connector.created_at,
+        updated_at=connector.updated_at,
+    )
+
+
+@router.patch("/{connector_id}", response_model=ConnectorRead)
+async def update_connector(
+    connector_id: UUID,
+    db: DBSession,
+    _: CurrentUser,
+    data: ConnectorUpdate,
+    organization_id: UUID = Query(...),
+) -> Any:
+    """Update a connector's configuration or display name."""
+    service = ConnectorService(db)
+    # Verify the connector exists and belongs to the organization
+    _connector = await service.get_connector(connector_id, organization_id)
+
+    update_values = data.model_dump(exclude_unset=True)
+    if not update_values:
+        raise ValidationError(message="No fields provided for update")
+
+    _result = await db.execute(
+        update(Connector)
+        .where(
+            Connector.id == connector_id,
+            Connector.organization_id == organization_id,
+        )
+        .values(**update_values)
+    )
+    await db.flush()
+
+    connector = await service.get_connector(connector_id, organization_id)
+    return ConnectorRead(
+        id=connector.id,
+        organization_id=connector.organization_id,
+        connector_type=ConnectorType(connector.connector_type),
+        display_name=connector.display_name,
+        config=connector.config,
+        is_connected=connector.is_connected,
+        last_sync_at=connector.last_sync_at,
+        last_sync_status=connector.last_sync_status,
+        last_error=connector.last_error,
+        created_at=connector.created_at,
+        updated_at=connector.updated_at,
+    )
+
+
+@router.delete("/{connector_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+async def delete_connector(
+    connector_id: UUID,
+    db: DBSession,
+    _: CurrentUser,
+    organization_id: UUID = Query(...),
+) -> None:
+    """Delete a connector and its associated sync runs."""
+    service = ConnectorService(db)
+    # Verify the connector exists and belongs to the organization
+    _connector = await service.get_connector(connector_id, organization_id)
+
+    _result = await db.execute(
+        delete(Connector).where(
+            Connector.id == connector_id,
+            Connector.organization_id == organization_id,
+        )
+    )
+    await db.flush()
+
+
+@router.get("/{connector_id}/auth-url")
+async def get_auth_url(
+    connector_id: UUID,
+    db: DBSession,
+    _: CurrentUser,
+    redirect_uri: str = Query(...),
+    organization_id: UUID = Query(...),
+) -> Any:
+    """Generate an OAuth authorization URL for the connector."""
+    service = ConnectorService(db)
+    connector = await service.get_connector(connector_id, organization_id)
+    instance = await service._get_connector_instance(connector)
+    state = secrets.token_urlsafe(16)
+    auth_url = instance.get_authorization_url(redirect_uri=redirect_uri, state=state)
+    return {"auth_url": auth_url}
+
+
+@router.post("/{connector_id}/auth/callback", response_model=ConnectorRead)
+async def auth_callback(
+    connector_id: UUID,
+    db: DBSession,
+    _: CurrentUser,
+    code: str = Body(...),
+    redirect_uri: str = Body(...),
+    organization_id: UUID = Query(...),
+) -> Any:
+    """Handle OAuth callback and save tokens."""
+    service = ConnectorService(db)
+    connector = await service.get_connector(connector_id, organization_id)
+    instance = await service._get_connector_instance(connector)
+
+    try:
+        auth_result = await instance.exchange_code(code=code, redirect_uri=redirect_uri)
+    except Exception as exc:
+        raise ValidationError(
+            message="Failed to exchange authorization code",
+            details={"error": str(exc)},
+        ) from exc
+
+    await service.save_token(
+        connector_id=connector_id,
+        access_token=auth_result.access_token,
+        refresh_token=auth_result.refresh_token,
+        expires_at=auth_result.expires_at,
+    )
+
+    connector = await service.get_connector(connector_id, organization_id)
+    return ConnectorRead(
+        id=connector.id,
+        organization_id=connector.organization_id,
+        connector_type=ConnectorType(connector.connector_type),
+        display_name=connector.display_name,
+        config=connector.config,
+        is_connected=connector.is_connected,
+        last_sync_at=connector.last_sync_at,
+        last_sync_status=connector.last_sync_status,
+        last_error=connector.last_error,
+        created_at=connector.created_at,
+        updated_at=connector.updated_at,
+    )
+
+
+@router.post(
+    "/{connector_id}/sync", response_model=ConnectorRunRead, status_code=status.HTTP_201_CREATED
+)
+async def trigger_sync(
+    connector_id: UUID,
+    db: DBSession,
+    _: CurrentUser,
+    sync_mode: SyncMode | None = Body(None),
+    organization_id: UUID = Query(...),
+) -> Any:
+    """Trigger a sync run for the connector."""
+    service = ConnectorService(db)
+    mode = sync_mode.value if sync_mode else "incremental"
+    run = await service.start_sync(
+        connector_id=connector_id,
+        organization_id=organization_id,
+        sync_mode=mode,
+    )
+    return ConnectorRunRead(
+        id=run.id,
+        connector_id=run.connector_id,
+        organization_id=run.organization_id,
+        sync_mode=SyncMode(run.sync_mode),
+        status=SyncStatus(run.status),
+        items_found=run.items_found,
+        items_processed=run.items_processed,
+        items_failed=run.items_failed,
+        started_at=run.started_at,
+        completed_at=run.completed_at,
+        error_summary=run.error_summary,
+        created_at=run.created_at,
+        updated_at=None,
+    )
+
+
+@router.get("/{connector_id}/runs", response_model=list[ConnectorRunRead])
+async def list_sync_runs(
+    connector_id: UUID,
+    db: DBSession,
+    _: CurrentUser,
+    organization_id: UUID = Query(...),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+) -> Any:
+    """List sync runs for a connector."""
+    service = ConnectorService(db)
+    # Verify the connector exists and belongs to the organization
+    _connector = await service.get_connector(connector_id, organization_id)
+
+    runs = await service.get_sync_runs(
+        connector_id=connector_id,
+        limit=limit,
+        offset=skip,
+    )
+    return [
+        ConnectorRunRead(
+            id=run.id,
+            connector_id=run.connector_id,
+            organization_id=run.organization_id,
+            sync_mode=SyncMode(run.sync_mode),
+            status=SyncStatus(run.status),
+            items_found=run.items_found,
+            items_processed=run.items_processed,
+            items_failed=run.items_failed,
+            started_at=run.started_at,
+            completed_at=run.completed_at,
+            error_summary=run.error_summary,
+            created_at=run.created_at,
+            updated_at=None,
+        )
+        for run in runs
+    ]
+
+
+@router.post("/{connector_id}/disconnect", response_model=ConnectorRead)
+async def disconnect_connector(
+    connector_id: UUID,
+    db: DBSession,
+    _: CurrentUser,
+    organization_id: UUID = Query(...),
+) -> Any:
+    """Disconnect a connector and clear stored credentials."""
+    service = ConnectorService(db)
+    await service.disconnect(connector_id, organization_id)
+    connector = await service.get_connector(connector_id, organization_id)
+    return ConnectorRead(
+        id=connector.id,
+        organization_id=connector.organization_id,
+        connector_type=ConnectorType(connector.connector_type),
+        display_name=connector.display_name,
+        config=connector.config,
+        is_connected=connector.is_connected,
+        last_sync_at=connector.last_sync_at,
+        last_sync_status=connector.last_sync_status,
+        last_error=connector.last_error,
+        created_at=connector.created_at,
+        updated_at=connector.updated_at,
+    )

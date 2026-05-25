@@ -1,0 +1,109 @@
+"""Sync orchestration service — full and incremental sync dispatch."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.connectors.base import SyncResult
+from app.services.connector_service import ConnectorService
+from app.db.models.connector import Connector
+
+
+class SyncService:
+    """Orchestrates connector sync operations — dispatch, track, retry."""
+
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+        self.connector_service = ConnectorService(db)
+
+    async def run_sync(
+        self,
+        connector_id: UUID,
+        organization_id: UUID,
+        sync_mode: str = "incremental",
+    ) -> SyncResult:
+        """Execute a full or incremental sync for a connector."""
+        connector = await self.connector_service.get_connector(connector_id, organization_id)
+        run = await self.connector_service.start_sync(connector_id, organization_id, sync_mode)
+
+        try:
+            # Mark run as running
+            await self._update_run_status(run.id, "running")
+
+            impl = await self.connector_service._get_connector_instance(connector)
+
+            if not connector.access_token:
+                raise ValueError("Connector has no access token")
+
+            if sync_mode == "full":
+                result = await impl.full_sync(connector.access_token)
+            else:
+                watermark = connector.last_sync_at.isoformat() if connector.last_sync_at else None
+                result = await impl.incremental_sync(connector.access_token, watermark)
+
+            # Update connector metadata
+            connector.last_sync_at = datetime.now(timezone.utc)
+            connector.last_sync_status = self._determine_sync_status(result)
+
+            if result.items_failed > 0 and result.items_processed > 0:
+                connector.last_sync_status = "partial"
+
+            await self.connector_service.complete_sync(
+                run_id=run.id,
+                status=connector.last_sync_status,
+                items_found=result.items_found,
+                items_processed=result.items_processed,
+                items_failed=result.items_failed,
+                details={"errors": result.errors} if result.errors else None,
+            )
+
+            await self.db.flush()
+            return result
+
+        except Exception as exc:
+            await self.connector_service.complete_sync(
+                run_id=run.id,
+                status="failed",
+                error_summary=str(exc),
+            )
+            connector.last_sync_status = "failed"
+            connector.last_error = str(exc)
+            await self.db.flush()
+            raise
+
+    async def _update_run_status(self, run_id: UUID, status: str) -> None:
+        """Update the status of a sync run."""
+        from sqlalchemy import update
+
+        from app.db.models.connector import ConnectorRun
+
+        await self.db.execute(
+            update(ConnectorRun).where(ConnectorRun.id == run_id).values(status=status)
+        )
+
+    def _determine_sync_status(self, result: SyncResult) -> str:
+        """Determine the overall sync status from results."""
+        if result.items_failed == 0 and result.items_processed > 0:
+            return "completed"
+        elif result.items_processed == 0 and result.items_failed == 0:
+            return "completed"
+        elif result.items_failed > 0 and result.items_processed > 0:
+            return "partial"
+        elif result.items_failed > 0 and result.items_processed == 0:
+            return "failed"
+        return "completed"
+
+    async def list_pending_connectors(self, organization_id: UUID) -> list[Connector]:
+        """List connected connectors ready for sync."""
+        result = await self.db.execute(
+            select(Connector).where(
+                Connector.organization_id == organization_id,
+                Connector.is_connected == True,
+            )
+        )
+        return list(result.scalars().all())

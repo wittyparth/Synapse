@@ -1,4 +1,12 @@
-"""Webhook management routes."""
+"""Webhook management routes (merged from webhooks.py) and incoming webhook receivers.
+
+This package replaces the old ``webhooks.py`` module. All management
+endpoints remain at ``/webhooks`` (through ``router``), and incoming
+webhook receiver endpoints at ``/webhooks/incoming`` (through
+``incoming.router``).
+"""
+
+from __future__ import annotations
 
 from typing import Any
 from uuid import UUID

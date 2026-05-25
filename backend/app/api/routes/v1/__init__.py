@@ -8,6 +8,7 @@ from app.api.routes.v1 import admin_ratings, auth, users
 from app.api.routes.v1 import conversations
 from app.api.routes.v1 import admin_conversations
 from app.api.routes.v1 import webhooks
+from app.api.routes.v1 import connectors
 from app.api.routes.v1 import agent
 from app.api.routes.v1 import rag
 from app.api.routes.v1 import files
@@ -29,9 +30,16 @@ v1_router.include_router(admin_ratings.router, prefix="/admin/ratings", tags=["a
 # Conversation routes (AI chat persistence)
 v1_router.include_router(conversations.router, prefix="/conversations", tags=["conversations"])
 
-# Webhook routes
+# Webhook management routes
 v1_router.include_router(webhooks.router, prefix="/webhooks", tags=["webhooks"])
 
+# Webhook incoming routes (from package)
+from app.api.routes.v1.webhooks import incoming as webhook_incoming
+
+v1_router.include_router(webhook_incoming.router, prefix="/webhooks", tags=["webhooks-incoming"])
+
+# Connector management routes
+v1_router.include_router(connectors.router, prefix="/connectors", tags=["connectors"])
 
 # AI Agent routes
 v1_router.include_router(agent.router, tags=["agent"])

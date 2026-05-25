@@ -100,6 +100,15 @@ def get_sync_source_service(db: DBSession) -> SyncSourceService:
 RAGDocumentSvc = Annotated[RAGDocumentService, Depends(get_rag_document_service)]
 RAGSyncSvc = Annotated[RAGSyncService, Depends(get_rag_sync_service)]
 SyncSourceSvc = Annotated[SyncSourceService, Depends(get_sync_source_service)]
+from app.services.connector_service import ConnectorService
+
+
+def get_connector_service(db: DBSession) -> ConnectorService:
+    """Create ConnectorService instance with database session."""
+    return ConnectorService(db)
+
+
+ConnectorSvc = Annotated[ConnectorService, Depends(get_connector_service)]
 from app.services.file_upload import FileUploadService
 
 
