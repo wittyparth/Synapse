@@ -12,6 +12,7 @@ from app.api.routes.v1 import connectors
 from app.api.routes.v1 import agent
 from app.api.routes.v1 import rag
 from app.api.routes.v1 import files
+from app.api.routes.v1.knowledge import entities as knowledge_entities
 
 v1_router = APIRouter()
 
@@ -49,6 +50,13 @@ v1_router.include_router(rag.router, prefix="/rag", tags=["rag"])
 
 # File upload/download routes
 v1_router.include_router(files.router, tags=["files"])
+
+# Knowledge graph routes
+v1_router.include_router(
+    knowledge_entities.router,
+    prefix="/knowledge",
+    tags=["knowledge-graph"],
+)
 
 # Admin: conversation browser + user listing
 v1_router.include_router(
