@@ -18,7 +18,7 @@ from app.clients.redis import RedisClient
 from app.core.config import settings
 from app.core.logfire_setup import instrument_app, setup_logfire
 from app.core.logging import setup_logging
-from app.core.middleware import RequestIDMiddleware
+from app.core.middleware import RequestBodySizeLimitMiddleware, RequestIDMiddleware
 from app.rag.embeddings import EmbeddingService
 from app.rag.vectorstore import BaseVectorStore, QdrantVectorStore
 
@@ -172,6 +172,13 @@ A FastAPI project
 
     # Request ID middleware (for request correlation/debugging)
     app.add_middleware(RequestIDMiddleware)
+
+    # Security headers middleware
+    from app.core.middleware import SecurityHeadersMiddleware
+
+    app.add_middleware(SecurityHeadersMiddleware)
+
+    app.add_middleware(RequestBodySizeLimitMiddleware)
 
     # Exception handlers
     register_exception_handlers(app)

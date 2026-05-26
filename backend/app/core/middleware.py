@@ -1,5 +1,6 @@
 """Application middleware."""
 
+from collections.abc import Awaitable
 from typing import ClassVar
 from uuid import uuid4
 
@@ -98,3 +99,43 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         )
 
         return response
+
+
+class RequestBodySizeLimitMiddleware(BaseHTTPMiddleware):
+    """Middleware that limits the maximum request body size.
+
+    Rejects requests with Content-Length exceeding the limit by returning 413.
+    Default limit is 16MB. Set higher for file upload endpoints.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        max_body_size: int = 16 * 1024 * 1024,  # 16MB
+        exclude_paths: set[str] | None = None,
+    ) -> None:
+        super().__init__(app)
+        self.max_body_size = max_body_size
+        self.exclude_paths = exclude_paths or {"/health", "/health/ready", "/health/live"}
+
+    async def dispatch(
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        """Check Content-Length before passing request to the next handler."""
+        if request.url.path not in self.exclude_paths:
+            content_length = request.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    size = int(content_length)
+                    if size > self.max_body_size:
+                        from starlette.responses import PlainTextResponse
+
+                        return PlainTextResponse(
+                            f"Request body too large. Max: {self.max_body_size} bytes, "
+                            f"Received: {size} bytes.",
+                            status_code=413,
+                        )
+                except (ValueError, TypeError):
+                    pass
+
+        return await call_next(request)
