@@ -10,7 +10,6 @@ from typing import Annotated, Any, Literal, TypedDict
 import logfire
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
-from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -110,11 +109,11 @@ class LangGraphAssistant:
 
     def _create_model(self):
         """Create the LLM model with tools bound."""
-        model = ChatOpenAI(
+        from app.services.llm import get_chat_model_for_assistant
+
+        model = get_chat_model_for_assistant(
             model=self.model_name,
             temperature=self.temperature,
-            api_key=settings.OPENAI_API_KEY,
-            streaming=True,
         )
 
         return model.bind_tools(ALL_TOOLS)
