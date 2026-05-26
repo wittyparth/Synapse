@@ -41,3 +41,14 @@ class AgentConnectionManager:
         except (WebSocketDisconnect, RuntimeError):
             # Connection already closed
             return False
+
+    async def broadcast(self, event_type: str, data: Any) -> None:
+        """Broadcast a JSON event to all connected clients."""
+        closed = []
+        for ws in self.active_connections:
+            try:
+                await ws.send_json({"type": event_type, "data": data})
+            except Exception:
+                closed.append(ws)
+        for ws in closed:
+            self.disconnect(ws)

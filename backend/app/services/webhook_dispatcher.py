@@ -45,9 +45,26 @@ class WebhookDispatcher:
     MAX_FAILURES = 5
     RESET_TIMEOUT_SECONDS = 300  # 5 minutes
 
-    def __init__(self, webhook_service: WebhookService, db_session_factory: Any, redis_client: Any) -> None:
+    def __init__(
+        self,
+        webhook_service: WebhookService,
+        db_session_factory: Any = None,
+        redis_client: Any = None,
+    ) -> None:
         self._service = webhook_service
-        self._db_session_factory = db_session_factory
+        
+        if db_session_factory is not None:
+            self._db_session_factory = db_session_factory
+        else:
+            class SessionWrapper:
+                def __init__(self, db: AsyncSession):
+                    self.db = db
+                async def __aenter__(self):
+                    return self.db
+                async def __aexit__(self, exc_type, exc_val, exc_tb):
+                    pass
+            self._db_session_factory = lambda: SessionWrapper(self._service.db)
+
         self._redis = redis_client
 
     async def dispatch(
@@ -100,25 +117,26 @@ class WebhookDispatcher:
                 
                 for webhook in webhooks:
                     # Check circuit breaker
-                    import hashlib
-                    url_hash = hashlib.md5(webhook.url.encode()).hexdigest()
-                    circuit_key = f"circuit:{url_hash}"
-                    
-                    circuit_data = await self._redis.get(circuit_key)
-                    if circuit_data:
-                        state = json.loads(circuit_data)
-                        failures = state.get("failures", 0)
-                        opened_at = state.get("opened_at")
+                    if self._redis:
+                        import hashlib
+                        url_hash = hashlib.md5(webhook.url.encode()).hexdigest()
+                        circuit_key = f"circuit:{url_hash}"
                         
-                        if opened_at is not None:
-                            # Circuit is open
-                            opened_time = datetime.fromtimestamp(opened_at, tz=UTC)
-                            if (datetime.now(UTC) - opened_time).total_seconds() < self.RESET_TIMEOUT_SECONDS:
-                                logger.warning(f"Circuit breaker OPEN for webhook {webhook.url}. Skipping delivery.")
-                                continue
-                            else:
-                                # Reset timeout passed, half-open state (we'll try one delivery)
-                                pass
+                        circuit_data = await self._redis.get(circuit_key)
+                        if circuit_data:
+                            state = json.loads(circuit_data)
+                            failures = state.get("failures", 0)
+                            opened_at = state.get("opened_at")
+                            
+                            if opened_at is not None:
+                                # Circuit is open
+                                opened_time = datetime.fromtimestamp(opened_at, tz=UTC)
+                                if (datetime.now(UTC) - opened_time).total_seconds() < self.RESET_TIMEOUT_SECONDS:
+                                    logger.warning(f"Circuit breaker OPEN for webhook {webhook.url}. Skipping delivery.")
+                                    continue
+                                else:
+                                    # Reset timeout passed, half-open state (we'll try one delivery)
+                                    pass
                                 
                     # Create delivery record
                     delivery = WebhookDelivery(

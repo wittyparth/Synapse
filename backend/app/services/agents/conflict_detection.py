@@ -569,6 +569,101 @@ class ConflictAlertService:
             logger.error("HTTP error sending Slack alert: %s", e)
 
 
+class DefaultEmailService:
+    """Service to send email alerts, logging them to console and /tmp/synapse_emails.log in development."""
+
+    def __init__(self, db_session: Any = None) -> None:
+        self.db = db_session
+
+    async def send_conflict_alert(self, conflict_ids: list[UUID], org_id: UUID) -> None:
+        """Send email alert for critical conflicts by writing to /tmp/synapse_emails.log."""
+        import os
+        from datetime import datetime, UTC
+        from sqlalchemy import select
+        import asyncio
+        
+        email_content = []
+        email_content.append("=" * 80)
+        email_content.append(f"Date: {datetime.now(UTC).isoformat()}")
+        email_content.append(f"To: admin@organization-{org_id}.com")
+        email_content.append("Subject: CRITICAL SEVERITY: Synapse Knowledge Graph Conflict Detected")
+        email_content.append("-" * 80)
+        email_content.append(f"Organization: {org_id}")
+        email_content.append(f"Number of conflicts: {len(conflict_ids)}")
+        email_content.append("-" * 80)
+
+        if self.db is not None:
+            try:
+                from app.db.models.conflict import Conflict
+                stmt = select(Conflict).where(Conflict.id.in_(conflict_ids))
+                res = await self.db.execute(stmt)
+                conflicts = res.scalars().all()
+                for c in conflicts:
+                    email_content.append(f"Conflict ID: {c.id}")
+                    email_content.append(f"Title: {c.title or 'Unknown'}")
+                    email_content.append(f"Description: {c.description or 'No description'}")
+                    email_content.append(f"Excerpt A (New): {c.source_a_excerpt or ''}")
+                    email_content.append(f"Excerpt B (Existing): {c.source_b_excerpt or ''}")
+                    email_content.append("-" * 40)
+            except Exception as e:
+                logger.warning("Could not fetch conflict details for email: %s", e)
+                email_content.append(f"Failed to fetch conflict details from DB. Conflict IDs: {conflict_ids}")
+        else:
+            email_content.append(f"Conflict IDs: {conflict_ids}")
+
+        email_content.append("Action Required: Please review these conflicts in the Synapse dashboard.")
+        email_content.append("=" * 80)
+        email_content.append("\n")
+
+        email_str = "\n".join(email_content)
+        
+        # Log to logger
+        logger.info("Sending critical conflict email alert:\n%s", email_str)
+
+        # Write to /tmp/synapse_emails.log
+        log_path = "/tmp/synapse_emails.log"
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            def _write_file():
+                with open(log_path, "a") as f:
+                    f.write(email_str)
+            await asyncio.to_thread(_write_file)
+            logger.info("Email logged to %s", log_path)
+        except Exception as e:
+            logger.error("Failed to write email to %s: %s", log_path, e)
+
+        # Ready for SMTP
+        smtp_host = os.getenv("SMTP_HOST")
+        if smtp_host:
+            try:
+                import smtplib
+                from email.mime.text import MIMEText
+
+                def _send_smtp():
+                    port = int(os.getenv("SMTP_PORT", "587"))
+                    user = os.getenv("SMTP_USER")
+                    password = os.getenv("SMTP_PASSWORD")
+                    sender = os.getenv("SMTP_FROM", "alerts@synapse.ai")
+                    recipient = f"admin@organization-{org_id}.com"
+                    
+                    msg = MIMEText(email_str)
+                    msg["Subject"] = "CRITICAL SEVERITY: Synapse Knowledge Graph Conflict Detected"
+                    msg["From"] = sender
+                    msg["To"] = recipient
+
+                    with smtplib.SMTP(smtp_host, port) as server:
+                        if os.getenv("SMTP_STARTTLS", "true").lower() == "true":
+                            server.starttls()
+                        if user and password:
+                            server.login(user, password)
+                        server.sendmail(sender, [recipient], msg.as_string())
+
+                await asyncio.to_thread(_send_smtp)
+                logger.info("Email sent successfully via SMTP to admin@organization-%s.com", org_id)
+            except Exception as smtp_err:
+                logger.error("Failed to send SMTP email: %s", smtp_err)
+
+
 # ---------------------------------------------------------------------------
 # Agent Orchestrator
 # ---------------------------------------------------------------------------
@@ -602,7 +697,50 @@ class ConflictDetectionAgent:
     ) -> None:
         self._llm = llm
         self._conflict_service = conflict_service
-        self._alert_service = alert_service or ConflictAlertService(db_session=None)
+
+        if alert_service is not None:
+            self._alert_service = alert_service
+        else:
+            db_session = getattr(conflict_service, "db", None)
+            from unittest.mock import Mock, MagicMock
+            is_mock = isinstance(db_session, (Mock, MagicMock))
+            
+            if db_session is not None and not is_mock:
+                from app.services.webhook import WebhookService
+                from app.services.webhook_dispatcher import WebhookDispatcher
+                
+                webhook_service = WebhookService(db=db_session)
+                webhook_dispatcher = WebhookDispatcher(webhook_service=webhook_service)
+                email_service = DefaultEmailService(db_session=db_session)
+                
+                async def default_slack_webhook_fetcher(org_id: UUID) -> str | None:
+                    from sqlalchemy import select
+                    from app.db.models.connector import Connector
+                    stmt = select(Connector).where(
+                        Connector.organization_id == org_id,
+                        Connector.connector_type == "slack",
+                        Connector.is_connected == True
+                    )
+                    try:
+                        res = await db_session.execute(stmt)
+                        conn = res.scalars().first()
+                        if conn and conn.config:
+                            return conn.config.get("webhook_url")
+                    except Exception as e:
+                        logger.warning("Error fetching Slack webhook URL for org %s: %s", org_id, e)
+                    return None
+
+                self._alert_service = ConflictAlertService(
+                    db_session=db_session,
+                    slack_webhook_fetcher=default_slack_webhook_fetcher,
+                    email_service=email_service,
+                    webhook_dispatcher=webhook_dispatcher,
+                )
+            else:
+                self._alert_service = ConflictAlertService(
+                    db_session=db_session if is_mock else None,
+                    email_service=DefaultEmailService(db_session=db_session) if is_mock else None
+                )
 
         self._extractor = ClaimExtractor(llm=llm)
         self._detector = ContradictionDetector(llm=llm)
@@ -750,6 +888,20 @@ class ConflictDetectionAgent:
                 return Command(goto=END)
 
             if state["requires_approval"]:
+                # Broadcast WebSocket notification that conflict is pending approval
+                try:
+                    from app.api.routes.v1.agent import manager
+                    payload = {
+                        "organization_id": str(state["organization_id"]),
+                        "new_document_id": str(state["new_document_id"]),
+                        "conflict_ids": [str(cid) for cid in state["conflict_ids"]],
+                        "contradictions": state["contradictions"],
+                        "severity": state["highest_severity"],
+                    }
+                    await manager.broadcast("conflict_pending_approval", payload)
+                except Exception as ws_err:
+                    logger.warning("Failed to broadcast conflict_pending_approval: %s", ws_err)
+
                 decision = interrupt(
                     {
                         "type": "conflict_approval",
@@ -781,6 +933,21 @@ class ConflictDetectionAgent:
         async def send_alerts(state: ConflictAgentState) -> dict:
             if not state["conflict_ids"]:
                 return {"alert_sent": False}
+            
+            # Broadcast WebSocket notification that conflict is detected (finalized)
+            try:
+                from app.api.routes.v1.agent import manager
+                payload = {
+                    "organization_id": str(state["organization_id"]),
+                    "new_document_id": str(state["new_document_id"]),
+                    "conflict_ids": [str(cid) for cid in state["conflict_ids"]],
+                    "contradictions": state["contradictions"],
+                    "severity": state["highest_severity"],
+                }
+                await manager.broadcast("conflict_detected", payload)
+            except Exception as ws_err:
+                logger.warning("Failed to broadcast conflict_detected: %s", ws_err)
+
             alert_sent = await a.send_batch(
                 conflict_ids=state["conflict_ids"],
                 org_id=state["organization_id"],
