@@ -96,6 +96,8 @@ class RetrievalService(BaseRetrievalService):
         vector_results: list[SearchResult],
         bm25_results: list[SearchResult],
         k: int = 60,
+        dense_weight: float = 0.5,
+        bm25_weight: float = 0.5,
     ) -> list[SearchResult]:
         """Reciprocal Rank Fusion of vector and BM25 results."""
         scores: dict[str, float] = {}
@@ -107,7 +109,7 @@ class RetrievalService(BaseRetrievalService):
                 if r.parent_doc_id
                 else hashlib.md5(r.content.encode()).hexdigest()
             )
-            scores[key] = scores.get(key, 0) + 1.0 / (k + rank + 1)
+            scores[key] = scores.get(key, 0.0) + dense_weight * (1.0 / (k + rank + 1))
             result_map[key] = r
 
         for rank, r in enumerate(bm25_results):
@@ -116,7 +118,7 @@ class RetrievalService(BaseRetrievalService):
                 if r.parent_doc_id
                 else hashlib.md5(r.content.encode()).hexdigest()
             )
-            scores[key] = scores.get(key, 0) + 1.0 / (k + rank + 1)
+            scores[key] = scores.get(key, 0.0) + bm25_weight * (1.0 / (k + rank + 1))
             if key not in result_map:
                 result_map[key] = r
 
@@ -141,24 +143,20 @@ class RetrievalService(BaseRetrievalService):
             logger.warning("rank-bm25 not installed, skipping BM25 search")
             return []
 
-        # Get all documents for BM25 (cached per collection)
-        docs = await self.store.get_documents(collection_name)
-        if not docs:
-            return []
-
-        # Build corpus from stored content via vector store search with high limit
-        all_results = await self.store.search(
-            collection_name=collection_name, query=query, limit=min(limit * 10, 100)
+        # Retrieve keyword-matching candidates from the vector store
+        candidates = await self.store.keyword_search(
+            collection_name=collection_name, query=query, limit=100
         )
-        if not all_results:
+        if not candidates:
             return []
 
-        corpus = [r.content.lower().split() for r in all_results]
+        # Build local BM25 index only on matching candidates
+        corpus = [r.content.lower().split() for r in candidates]
         bm25 = BM25Okapi(corpus)
         query_tokens = query.lower().split()
         bm25_scores = bm25.get_scores(query_tokens)
 
-        scored = sorted(zip(all_results, bm25_scores), key=lambda x: x[1], reverse=True)
+        scored = sorted(zip(candidates, bm25_scores), key=lambda x: x[1], reverse=True)
         return [
             SearchResult(
                 content=r.content,
@@ -178,6 +176,8 @@ class RetrievalService(BaseRetrievalService):
         min_score: float = 0.0,
         filter: str = "",
         use_reranker: bool = False,
+        dense_weight: float = 0.5,
+        bm25_weight: float = 0.5,
     ) -> list[SearchResult]:
         """Execute the retrieval pipeline: Vector Search + Reranking (optional) + Filtering.
 
@@ -224,7 +224,12 @@ class RetrievalService(BaseRetrievalService):
         if self._hybrid_enabled:
             bm25_results = await self._bm25_search(query, collection_name, limit * fetch_multiplier)
             if bm25_results:
-                raw_results = self._rrf_fuse(raw_results, bm25_results)
+                raw_results = self._rrf_fuse(
+                    raw_results,
+                    bm25_results,
+                    dense_weight=dense_weight,
+                    bm25_weight=bm25_weight,
+                )
                 logger.info(f"[RETRIEVAL] Hybrid search: fused {len(raw_results)} results")
 
         # Log initial results

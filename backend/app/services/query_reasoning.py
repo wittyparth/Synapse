@@ -82,12 +82,36 @@ INTENT_WEIGHTS: dict[str, dict[str, float]] = {
 }
 
 
-async def classify_intent(llm: LLMProtocol, query: str) -> str:
-    """Classify query intent using the LLM."""
-    intent = await llm.invoke(INTENT_CLASSIFICATION_PROMPT.format(query=query))
+async def classify_intent(llm: LLMProtocol, query: str, redis: Any = None) -> str:
+    """Classify query intent using the LLM with Redis caching."""
+    import hashlib
+
+    query_clean = query.strip()
+    if not query_clean:
+        return "hybrid"
+
+    cache_key = f"intent:{hashlib.md5(query_clean.encode()).hexdigest()}"
+    if redis:
+        try:
+            cached = await redis.get(cache_key)
+            if cached:
+                val = cached.decode("utf-8") if isinstance(cached, bytes) else str(cached)
+                if val in INTENT_WEIGHTS:
+                    return val
+        except Exception as e:
+            logger.warning(f"Failed to read intent from Redis: {e}")
+
+    intent = await llm.invoke(INTENT_CLASSIFICATION_PROMPT.format(query=query_clean))
     intent = intent.strip().lower()
     if intent not in INTENT_WEIGHTS:
-        return "hybrid"
+        intent = "hybrid"
+
+    if redis:
+        try:
+            await redis.setex(cache_key, 60, intent)
+        except Exception as e:
+            logger.warning(f"Failed to save intent to Redis: {e}")
+
     return intent
 
 
@@ -109,10 +133,12 @@ class HybridSearchService:
         retrieval_service: RetrievalServiceProtocol,
         reranker: RerankerProtocol,
         llm: LLMProtocol | None = None,
+        redis: Any = None,
     ) -> None:
         self.retrieval = retrieval_service
         self.reranker = reranker
         self.llm = llm
+        self.redis = redis
 
     async def search(
         self,
@@ -124,17 +150,37 @@ class HybridSearchService:
     ) -> list[SearchResult]:
         """Execute the 3-stage hybrid search pipeline.
 
-        1. Retrieve candidates from vector store
-        2. Optionally classify intent for weighting
+        1. Classify intent for weighting
+        2. Retrieve candidates from vector store with intent weights
         3. Rerank top results
         """
         with logfire.span("HybridSearchService.search", query_length=len(query), top_k=top_k):
             collection = f"org_{org_id}_documents"
 
+            dense_weight = 0.5
+            bm25_weight = 0.5
+
+            if self.llm:
+                try:
+                    intent = await classify_intent(self.llm, query, self.redis)
+                    weights = INTENT_WEIGHTS.get(intent, {"dense": 0.5, "bm25": 0.5})
+                    dense_weight = weights["dense"]
+                    bm25_weight = weights["bm25"]
+                    logfire.info(
+                        "Query intent classified",
+                        intent=intent,
+                        dense_weight=dense_weight,
+                        bm25_weight=bm25_weight,
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to classify query intent: {e}")
+
             stage1_results = await self.retrieval.retrieve(
                 query=query,
                 collection_name=collection,
                 limit=top_k * 3,
+                dense_weight=dense_weight,
+                bm25_weight=bm25_weight,
             )
 
             if not stage1_results:

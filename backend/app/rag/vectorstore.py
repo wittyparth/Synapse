@@ -20,6 +20,12 @@ class BaseVectorStore(ABC):
         """Embeds and stores document chunks."""
 
     @abstractmethod
+    async def keyword_search(
+        self, collection_name: str, query: str, limit: int = 100
+    ) -> list[SearchResult]:
+        """Retrieves chunks based on keyword matching."""
+
+    @abstractmethod
     async def search(
         self, collection_name: str, query: str, limit: int = 4, filter: str = ""
     ) -> list[SearchResult]:
@@ -165,6 +171,18 @@ class QdrantVectorStore(BaseVectorStore):
                     distance=Distance.COSINE,
                 ),
             )
+            # Create a text payload index for content to support fast keyword filtering
+            from qdrant_client.models import TextIndexParams, TextIndexType, TokenizerType
+            await self.client.create_payload_index(
+                collection_name=name,
+                field_name="content",
+                field_schema=TextIndexParams(
+                    type=TextIndexType.TEXT,
+                    tokenizer=TokenizerType.WORD,
+                    min_token_len=2,
+                    lowercase=True,
+                ),
+            )
 
     async def insert_document(self, collection_name: str, document: Document) -> None:
         await self._ensure_collection(collection_name)
@@ -184,6 +202,32 @@ class QdrantVectorStore(BaseVectorStore):
             for i, chunk in enumerate(document.chunked_pages)
         ]
         await self.client.upsert(collection_name=collection_name, points=points)
+
+    async def keyword_search(
+        self, collection_name: str, query: str, limit: int = 100
+    ) -> list[SearchResult]:
+        from qdrant_client.models import Filter, FieldCondition, MatchText
+
+        await self._ensure_collection(collection_name)
+
+        # Scroll to find points matching keywords in content
+        records, _ = await self.client.scroll(
+            collection_name=collection_name,
+            scroll_filter=Filter(
+                must=[FieldCondition(key="content", match=MatchText(text=query))]
+            ),
+            limit=limit,
+            with_payload=True,
+        )
+        return [
+            SearchResult(
+                content=r.payload.get("content", ""),
+                score=1.0,
+                metadata=r.payload.get("metadata", {}),
+                parent_doc_id=r.payload.get("parent_doc_id"),
+            )
+            for r in records
+        ]
 
     async def search(
         self, collection_name: str, query: str, limit: int = 4, filter: str = ""

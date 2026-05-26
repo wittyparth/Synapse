@@ -5,6 +5,7 @@ Dependency injection factories for services, repositories, and authentication.
 # ruff: noqa: I001 - Imports structured for Jinja2 template conditionals
 
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends
 from fastapi.security import OAuth2PasswordBearer
@@ -121,6 +122,8 @@ FileUploadSvc = Annotated[FileUploadService, Depends(get_file_upload_service)]
 # === Authentication Dependencies ===
 
 from app.core.exceptions import AuthenticationError, AuthorizationError
+from app.core.permissions import ResourceOp, has_min_role
+from app.db.models.organization import OrganizationMember, OrganizationMemberRole
 from app.db.models.user import User, UserRole
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")
@@ -287,6 +290,60 @@ CurrentAdmin = Annotated[User, Depends(RoleChecker(UserRole.ADMIN))]
 OrgID = Annotated[UUID, Depends(resolve_org_id)]
 
 
+# === Resource-level Org Role Checker ===
+
+
+class require_org_role:
+    """Dependency factory: verify the user has at least *min_role* in the current org.
+
+    Usage::
+
+        @router.post("/connectors")
+        async def create_connector(
+            ...,
+            _: Annotated[None, Depends(require_org_role(OrganizationMemberRole.MEMBER))],
+        ):
+            ...
+
+    Combines with ``OrgID`` — the org is resolved from query/header/membership.
+    """
+
+    def __init__(
+        self,
+        min_role: OrganizationMemberRole | None = None,
+        *,
+        op: ResourceOp | None = None,
+    ) -> None:
+        if min_role is None and op is None:
+            min_role = OrganizationMemberRole.MEMBER
+        if min_role is None and op is not None:
+            from app.core.permissions import OP_REQUIRED_ROLE
+
+            min_role = OP_REQUIRED_ROLE.get(op, OrganizationMemberRole.MEMBER)
+        self.min_role = min_role or OrganizationMemberRole.MEMBER
+
+    async def __call__(
+        self,
+        db: DBSession,
+        user: CurrentUser,
+        organization_id: OrgID = None,
+    ) -> None:
+        """Look up the user's org role and compare against *min_role*."""
+        result = await db.execute(
+            select(OrganizationMember).where(
+                OrganizationMember.user_id == user.id,
+                OrganizationMember.organization_id == organization_id,
+            )
+        )
+        member = result.scalar_one_or_none()
+        if member is None:
+            raise AuthorizationError(message="User does not belong to this organization")
+        if not has_min_role(member.role, self.min_role):
+            raise AuthorizationError(
+                message=f"Org role '{self.min_role.value}' or higher required for this action",
+            )
+
+
 # WebSocket authentication dependency
 from fastapi import WebSocket, Cookie
 
@@ -411,6 +468,14 @@ from fastapi import Request
 from app.core.config import settings
 from app.rag.retrieval import RetrievalService
 from app.rag.vectorstore import QdrantVectorStore
+from app.services.query_reasoning import (
+    AnswerSynthesizer,
+    GraphEnhancedRetriever,
+    HybridSearchService,
+    MultiHopRetriever,
+    RerankerProtocol,
+)
+from app.services.knowledge_graph.extractor import EntityExtractor
 
 
 def get_embedding_service(request: Request) -> EmbeddingService:
@@ -479,3 +544,70 @@ def get_ingestion_service(
 
 
 IngestionSvc = Annotated[IngestionService, Depends(get_ingestion_service)]
+
+# === LLM Service Dependencies ===
+
+from app.services.llm import LLMClient, get_default_llm
+
+
+def get_llm_client() -> LLMClient:
+    """Get the default LLM client configured by settings."""
+    return get_default_llm()
+
+
+LLMClientDeps = Annotated[LLMClient, Depends(get_llm_client)]
+
+# === Advanced Retrieval Dependencies ===
+
+
+def get_hybrid_search_service(
+    retrieval: RetrievalSvc,
+    llm: LLMClientDeps,
+    redis: Redis,
+) -> HybridSearchService:
+    """Create a HybridSearchService wired to the retrieval service and reranker."""
+    from typing import cast
+
+    from app.rag.reranker import RerankService
+
+    reranker = retrieval.rerank_service if retrieval.rerank_service else RerankService(settings=settings.rag)
+    return HybridSearchService(
+        retrieval_service=retrieval,
+        reranker=cast("RerankerProtocol", reranker),
+        llm=llm,
+        redis=redis,
+    )
+
+
+HybridSearchSvc = Annotated["HybridSearchService", Depends(get_hybrid_search_service)]
+
+
+def get_multi_hop_retriever(
+    hybrid_search: HybridSearchSvc,
+    llm: LLMClientDeps,
+) -> MultiHopRetriever:
+    """Create a MultiHopRetriever for complex query decomposition."""
+    return MultiHopRetriever(hybrid_search=hybrid_search, llm=llm)
+
+
+MultiHopRetrieverSvc = Annotated["MultiHopRetriever", Depends(get_multi_hop_retriever)]
+
+
+def get_graph_enhanced_retriever(
+    hybrid_search: HybridSearchSvc,
+    multi_hop: MultiHopRetrieverSvc,
+    llm: LLMClientDeps,
+) -> GraphEnhancedRetriever:
+    """Create a GraphEnhancedRetriever that combines vector search with graph traversal."""
+    synthesizer = AnswerSynthesizer(llm)
+    entity_extractor = EntityExtractor()
+    return GraphEnhancedRetriever(
+        hybrid_search=hybrid_search,
+        multi_hop=multi_hop,
+        synthesizer=synthesizer,
+        entity_extractor=entity_extractor,
+        graph_querier=None,
+    )
+
+
+GraphEnhancedRetrieverSvc = Annotated[GraphEnhancedRetriever, Depends(get_graph_enhanced_retriever)]
