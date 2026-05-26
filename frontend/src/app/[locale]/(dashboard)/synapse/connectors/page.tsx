@@ -15,7 +15,7 @@ import { Button } from "@/components/ui";
 import { apiClient } from "@/lib/api-client";
 import { ROUTES } from "@/lib/constants";
 import { Cable, Plus, RefreshCw, CheckCircle2, XCircle, Clock } from "lucide-react";
-import type { Connector } from "@/types";
+import type { ConnectorRead } from "@/lib/api";
 
 const connectorLabels: Record<string, string> = {
   notion: "Notion",
@@ -35,8 +35,8 @@ const connectorIcons: Record<string, string> = {
   google_drive: "📁",
 };
 
-function statusBadge(connector: Connector) {
-  if (connector.status === "connected") {
+function statusBadge(connector: ConnectorRead) {
+  if (connector.is_connected) {
     return (
       <Badge variant="outline" className="gap-1 border-green-500/30 text-green-600 bg-green-50 dark:bg-green-950/20 dark:text-green-400">
         <CheckCircle2 className="h-3 w-3" />
@@ -44,7 +44,7 @@ function statusBadge(connector: Connector) {
       </Badge>
     );
   }
-  if (connector.status === "error") {
+  if (connector.last_error) {
     return (
       <Badge variant="outline" className="gap-1 border-red-500/30 text-red-600 bg-red-50 dark:bg-red-950/20 dark:text-red-400">
         <XCircle className="h-3 w-3" />
@@ -89,13 +89,15 @@ function SyncButton({ connectorId }: { connectorId: string }) {
 }
 
 export default function ConnectorsPage() {
-  const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [connectors, setConnectors] = useState<ConnectorRead[]>([]);
   const [loading, setLoading] = useState(true);
+  const [oauthMessage, setOauthMessage] = useState<string | null>(null);
+  const [oauthError, setOauthError] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
       try {
-        const result = await apiClient.get<Connector[]>("/v1/connectors");
+        const result = await apiClient.get<ConnectorRead[]>("/v1/connectors");
         setConnectors(result);
       } catch {
         // noop
@@ -106,7 +108,71 @@ export default function ConnectorsPage() {
     load();
   }, []);
 
-  const connectedCount = connectors.filter((c) => c.status === "connected").length;
+  // Handle OAuth callback: providers redirect back here with ?code=xxx
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    const connectorId = sessionStorage.getItem("pending_connector_id");
+
+    if (code && connectorId) {
+      sessionStorage.removeItem("pending_connector_id");
+      setOauthMessage("Completing authorization...");
+
+      const redirectUri = `${window.location.origin}/synapse/connectors`;
+
+      apiClient
+        .post(`/v1/connectors/${connectorId}/auth/callback`, {
+          code,
+          redirect_uri: redirectUri,
+        })
+        .then(() => {
+          setOauthMessage("Connected successfully!");
+          // Reload connector list
+          apiClient.get<ConnectorRead[]>("/v1/connectors").then(setConnectors);
+          // Clean URL params
+          window.history.replaceState({}, "", window.location.pathname);
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : "Authorization failed";
+          setOauthError(msg);
+          window.history.replaceState({}, "", window.location.pathname);
+        });
+    }
+  }, []);
+
+  // Handle OAuth callback: Notion redirects back here with ?code=xxx
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    const connectorId = sessionStorage.getItem("pending_connector_id");
+
+    if (code && connectorId) {
+      sessionStorage.removeItem("pending_connector_id");
+      setOauthMessage("Completing authorization...");
+
+      const redirectUri = `${window.location.origin}/synapse/connectors`;
+
+      apiClient
+        .post(`/v1/connectors/${connectorId}/auth/callback`, {
+          code,
+          redirect_uri: redirectUri,
+        })
+        .then(() => {
+          setOauthMessage("Connected successfully!");
+          // Reload connector list
+          apiClient.get<ConnectorRead[]>("/v1/connectors").then(setConnectors);
+          // Clean URL params
+          window.history.replaceState({}, "", window.location.pathname);
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : "Authorization failed";
+          setOauthError(msg);
+          window.history.replaceState({}, "", window.location.pathname);
+        });
+    }
+  }, []);
+
+  const connectedCount = connectors.filter((c) => c.is_connected).length;
 
   if (loading) {
     return (
@@ -148,6 +214,17 @@ export default function ConnectorsPage() {
         </Link>
       </div>
 
+      {oauthMessage && (
+        <div className="rounded-lg border border-green-500/30 bg-green-50 dark:bg-green-950/20 p-3 text-sm text-green-700 dark:text-green-400">
+          {oauthMessage}
+        </div>
+      )}
+      {oauthError && (
+        <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+          {oauthError}
+        </div>
+      )}
+
       {connectors.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-12">
@@ -175,13 +252,13 @@ export default function ConnectorsPage() {
                       {connectorIcons[connector.connector_type] || "🔌"}
                     </span>
                     <CardTitle className="text-base">
-                      {connectorLabels[connector.connector_type] || connector.connector_name}
+                      {connectorLabels[connector.connector_type] || connector.display_name || connector.connector_type}
                     </CardTitle>
                   </div>
                   {statusBadge(connector)}
                 </div>
                 <CardDescription className="text-xs truncate">
-                  {connector.connector_name}
+                  {connector.display_name || connector.connector_type}
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex-1 flex flex-col justify-end gap-2">
@@ -194,7 +271,7 @@ export default function ConnectorsPage() {
                   </p>
                 )}
                 <div className="flex gap-2">
-                  {connector.status === "connected" && <SyncButton connectorId={connector.id} />}
+                  {connector.is_connected && <SyncButton connectorId={connector.id} />}
                 </div>
               </CardContent>
             </Card>

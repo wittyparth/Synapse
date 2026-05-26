@@ -14,13 +14,13 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { cn } from "@/lib/utils";
-import type { KnowledgeEntity, EntityRelationship } from "@/types";
+import type { EntityRead, RelationshipRead } from "@/lib/api";
 
 // ── Force-directed layout ──────────────────────────────────────────────
 
 function layoutGraph(
-  entities: KnowledgeEntity[],
-  relationships: EntityRelationship[],
+  entities: EntityRead[],
+  relationships: RelationshipRead[],
   width: number,
   height: number,
 ): Map<string, { x: number; y: number }> {
@@ -109,8 +109,8 @@ const nodeTypes = { knowledgeNode: KnowledgeNode };
 // ── Main component ─────────────────────────────────────────────────────
 
 interface GraphVisualizationProps {
-  entities: KnowledgeEntity[];
-  relationships: EntityRelationship[];
+  entities: EntityRead[];
+  relationships: RelationshipRead[];
   onEntityClick?: (entityId: string) => void;
   className?: string;
 }

@@ -21,7 +21,7 @@ import {
   CheckCircle2,
   XCircle,
 } from "lucide-react";
-import type { Conflict } from "@/types";
+import type { ConflictListItem } from "@/lib/api";
 
 const severityConfig = {
   high: {
@@ -42,25 +42,41 @@ const severityConfig = {
     bg: "bg-blue-50 border-blue-200 dark:bg-blue-950/20 dark:border-blue-800",
     label: "LOW",
   },
-};
+} as const;
+
+function getSeverityConfig(severity: string) {
+  return severityConfig[severity as keyof typeof severityConfig] ?? severityConfig.low;
+}
 
 function ConflictCard({
   conflict,
   onResolve,
+  onDismiss,
 }: {
-  conflict: Conflict;
+  conflict: ConflictListItem;
   onResolve: (id: string, notes: string) => Promise<void>;
+  onDismiss: (id: string) => Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [resolutionNotes, setResolutionNotes] = useState("");
   const [resolving, setResolving] = useState(false);
-  const config = severityConfig[conflict.severity];
+  const config = getSeverityConfig(conflict.severity);
   const SeverityIcon = config.icon;
 
   const handleResolve = async () => {
     setResolving(true);
     await onResolve(conflict.id, resolutionNotes);
     setResolving(false);
+    setResolutionNotes("");
+  };
+
+  const handleDismiss = async () => {
+    setResolving(true);
+    try {
+      await onDismiss(conflict.id);
+    } finally {
+      setResolving(false);
+    }
   };
 
   return (
@@ -71,8 +87,9 @@ function ConflictCard({
             <SeverityIcon className={`mt-0.5 h-5 w-5 ${config.color}`} />
             <div>
               <CardTitle className="text-sm font-medium">{conflict.title}</CardTitle>
-              <CardDescription className="text-xs line-clamp-1">
-                {conflict.description}
+              <CardDescription className="text-xs text-muted-foreground">
+                {conflict.severity.toUpperCase()} &middot; {conflict.source_a_type ?? "unknown"} vs{" "}
+                {conflict.source_b_type ?? "unknown"}
               </CardDescription>
             </div>
           </div>
@@ -88,23 +105,10 @@ function ConflictCard({
       {expanded && (
         <CardContent className="space-y-3 pt-0">
           <Separator />
-
-          <div className="space-y-2 text-sm">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground mb-1">Source A</p>
-              <div className="rounded border bg-card p-2 text-xs italic">
-                &ldquo;{conflict.source_a_excerpt}&rdquo;
-              </div>
-            </div>
-            {conflict.source_b_excerpt && (
-              <div>
-                <p className="text-xs font-medium text-muted-foreground mb-1">Source B</p>
-                <div className="rounded border bg-card p-2 text-xs italic">
-                  &ldquo;{conflict.source_b_excerpt}&rdquo;
-                </div>
-              </div>
-            )}
-          </div>
+          <p className="text-xs text-muted-foreground">
+            Detected via {conflict.detection_method ?? "unknown"} &middot;{" "}
+            {new Date(conflict.created_at).toLocaleDateString()}
+          </p>
 
           {conflict.status === "open" && (
             <>
@@ -129,16 +133,7 @@ function ConflictCard({
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={async () => {
-                      setResolving(true);
-                      try {
-                        await apiClient.patch(`/v1/conflicts/${conflict.id}`, {
-                          status: "dismissed",
-                        });
-                      } finally {
-                        setResolving(false);
-                      }
-                    }}
+                    onClick={handleDismiss}
                     disabled={resolving}
                   >
                     <XCircle className="mr-1 h-4 w-4" />
@@ -148,15 +143,6 @@ function ConflictCard({
               </div>
             </>
           )}
-
-          {conflict.status !== "open" && conflict.resolution_notes && (
-            <div>
-              <p className="text-xs font-medium text-muted-foreground mb-1">
-                Resolution Notes
-              </p>
-              <p className="text-sm text-muted-foreground">{conflict.resolution_notes}</p>
-            </div>
-          )}
         </CardContent>
       )}
     </Card>
@@ -164,13 +150,13 @@ function ConflictCard({
 }
 
 export default function ConflictsPage() {
-  const [conflicts, setConflicts] = useState<Conflict[]>([]);
+  const [conflicts, setConflicts] = useState<ConflictListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<"all" | "open" | "resolved" | "dismissed">("open");
 
   const loadConflicts = async () => {
     try {
-      const result = await apiClient.get<Conflict[]>("/v1/conflicts");
+      const result = await apiClient.get<ConflictListItem[]>("/v1/conflicts");
       setConflicts(result);
     } catch {
       // noop
@@ -187,7 +173,18 @@ export default function ConflictsPage() {
     try {
       await apiClient.patch(`/v1/conflicts/${id}`, {
         status: "resolved",
-        resolution_notes: notes,
+        resolution_note: notes,
+      });
+      await loadConflicts();
+    } catch {
+      // noop
+    }
+  };
+
+  const handleDismiss = async (id: string) => {
+    try {
+      await apiClient.patch(`/v1/conflicts/${id}`, {
+        status: "dismissed",
       });
       await loadConflicts();
     } catch {
@@ -199,7 +196,7 @@ export default function ConflictsPage() {
     filter === "all" ? conflicts : conflicts.filter((c) => c.status === filter);
 
   const openCount = conflicts.filter((c) => c.status === "open").length;
-  const resolvedCount = conflicts.filter((c) => c.status === "resolved").length;
+  const resolvedCount = conflicts.filter((c) => c.status === "resolved" || c.status === "dismissed").length;
   const highCount = conflicts.filter((c) => c.severity === "high" && c.status === "open").length;
 
   if (loading) {
@@ -277,6 +274,7 @@ export default function ConflictsPage() {
                 key={conflict.id}
                 conflict={conflict}
                 onResolve={handleResolve}
+                onDismiss={handleDismiss}
               />
             ))}
         </div>

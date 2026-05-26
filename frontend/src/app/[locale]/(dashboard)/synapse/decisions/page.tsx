@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import {
   Card,
   CardContent,
@@ -12,59 +11,50 @@ import {
   Input,
   Skeleton,
 } from "@/components/ui";
-import { Button } from "@/components/ui";
 import { apiClient } from "@/lib/api-client";
+import { GitBranch, Plus, Search, Calendar } from "lucide-react";
+import Link from "next/link";
 import { ROUTES } from "@/lib/constants";
-import { GitBranch, Plus, Search, ArrowRight, User, Calendar } from "lucide-react";
-import type { SynapseDecision as Decision } from "@/types";
+import type { DecisionListItem } from "@/lib/api";
+import { Button } from "@/components/ui";
 
-function DecisionCard({ decision }: { decision: Decision }) {
+function DecisionCard({ decision }: { decision: DecisionListItem }) {
   return (
-    <Link href={`${ROUTES.SYNAPSE_DECISIONS}/${decision.id}`}>
-      <Card className="transition-colors hover:bg-accent/50 cursor-pointer">
-        <CardHeader className="pb-2">
-          <div className="flex items-start justify-between gap-2">
-            <CardTitle className="text-sm font-medium">{decision.title}</CardTitle>
-            <Badge variant="outline" className="shrink-0 text-xs">
-              {decision.tags[0] || "General"}
-            </Badge>
-          </div>
-          <CardDescription className="text-xs line-clamp-2">
-            {decision.description}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <div className="flex items-center gap-1">
-              <User className="h-3 w-3" />
-              {decision.decided_by}
-            </div>
+    <Card className="transition-colors hover:bg-accent/50 cursor-pointer">
+      <CardHeader className="pb-2">
+        <div className="flex items-start justify-between gap-2">
+          <CardTitle className="text-sm font-medium">{decision.title}</CardTitle>
+          <Badge variant="outline" className="shrink-0 text-xs">
+            {decision.decision_type ?? "General"}
+          </Badge>
+        </div>
+        <CardDescription className="text-xs text-muted-foreground">
+          {decision.status}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="flex items-center text-xs text-muted-foreground">
+          {decision.decided_at && (
             <div className="flex items-center gap-1">
               <Calendar className="h-3 w-3" />
               {new Date(decision.decided_at).toLocaleDateString()}
             </div>
-          </div>
-          {decision.chosen_option && (
-            <div className="mt-2 flex items-center gap-1 text-xs text-green-600 dark:text-green-400">
-              <ArrowRight className="h-3 w-3" />
-              Chosen: {decision.chosen_option}
-            </div>
           )}
-        </CardContent>
-      </Card>
-    </Link>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
 export default function DecisionsPage() {
-  const [decisions, setDecisions] = useState<Decision[]>([]);
+  const [decisions, setDecisions] = useState<DecisionListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
 
   useEffect(() => {
     const load = async () => {
       try {
-        const result = await apiClient.get<Decision[]>("/v1/decisions");
+        const result = await apiClient.get<DecisionListItem[]>("/v1/decisions");
         setDecisions(result);
       } catch {
         // noop
@@ -78,11 +68,7 @@ export default function DecisionsPage() {
   const filtered = decisions.filter((d) => {
     if (!searchQuery) return true;
     const q = searchQuery.toLowerCase();
-    return (
-      d.title.toLowerCase().includes(q) ||
-      d.description.toLowerCase().includes(q) ||
-      d.tags.some((t) => t.toLowerCase().includes(q))
-    );
+    return d.title.toLowerCase().includes(q);
   });
 
   if (loading) {
@@ -151,7 +137,7 @@ export default function DecisionsPage() {
           {filtered
             .sort(
               (a, b) =>
-                new Date(b.decided_at).getTime() - new Date(a.decided_at).getTime(),
+                new Date(b.decided_at ?? 0).getTime() - new Date(a.decided_at ?? 0).getTime(),
             )
             .map((decision) => (
               <DecisionCard key={decision.id} decision={decision} />

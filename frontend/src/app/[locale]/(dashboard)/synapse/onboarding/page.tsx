@@ -12,63 +12,52 @@ import {
 } from "@/components/ui";
 import { apiClient } from "@/lib/api-client";
 import { GraduationCap, CheckCircle2, Circle } from "lucide-react";
-import type { OnboardingPath } from "@/types";
+import type { OnboardingPathListItem } from "@/lib/api";
 
-function PathCard({ path }: { path: OnboardingPath }) {
-  const [expanded, setExpanded] = useState(false);
+function PathCard({ path }: { path: OnboardingPathListItem }) {
+  const progress = path.is_completed ? 1 : 0;
 
   return (
-    <Card
-      className="cursor-pointer transition-colors hover:bg-accent/50"
-      onClick={() => setExpanded(!expanded)}
-    >
+    <Card className="transition-colors hover:bg-accent/50">
       <CardHeader>
         <div className="flex items-center justify-between">
-          <CardTitle className="text-base">{path.title}</CardTitle>
+          <CardTitle className="text-base">{path.role}</CardTitle>
           <span className="text-sm font-medium text-muted-foreground">
-            {Math.round(path.progress * 100)}%
+            {Math.round(progress * 100)}%
           </span>
         </div>
-        <CardDescription>{path.description}</CardDescription>
+        <CardDescription>
+          {path.step_count} step{path.step_count !== 1 ? "s" : ""}
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Progress value={path.progress * 100} className="h-2" />
-        {expanded && path.steps.length > 0 && (
-          <div className="space-y-2 pt-2">
-            {path.steps.map((step) => (
-              <div key={step.id} className="flex items-start gap-3">
-                {step.completed ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-green-500" />
-                ) : (
-                  <Circle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-                )}
-                <div>
-                  <p
-                    className={`text-sm ${step.completed ? "text-muted-foreground line-through" : ""}`}
-                  >
-                    {step.title}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {step.description}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+        <Progress value={progress * 100} className="h-2" />
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          {path.is_completed ? (
+            <>
+              <CheckCircle2 className="h-4 w-4 text-green-500" />
+              Completed
+            </>
+          ) : (
+            <>
+              <Circle className="h-4 w-4" />
+              In progress
+            </>
+          )}
+        </div>
       </CardContent>
     </Card>
   );
 }
 
 export default function OnboardingPage() {
-  const [paths, setPaths] = useState<OnboardingPath[]>([]);
+  const [paths, setPaths] = useState<OnboardingPathListItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const load = async () => {
       try {
-        const result = await apiClient.get<OnboardingPath[]>("/v1/onboarding/paths");
+        const result = await apiClient.get<OnboardingPathListItem[]>("/v1/onboarding");
         setPaths(result);
       } catch {
         // noop

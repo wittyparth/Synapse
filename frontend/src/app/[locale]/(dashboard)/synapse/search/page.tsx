@@ -14,7 +14,20 @@ import {
 import { Button } from "@/components/ui";
 import { apiClient } from "@/lib/api-client";
 import { Search, Send, BookOpen, ThumbsUp, ThumbsDown } from "lucide-react";
-import type { SearchResult, SearchCitation, KnowledgeEntity } from "@/types";
+import type { EntityRead } from "@/lib/api";
+
+interface SearchCitation {
+  source_type?: string;
+  relevance_score?: number;
+  excerpt?: string;
+}
+
+interface SearchResponse {
+  query: string;
+  answer: string;
+  citations: SearchCitation[];
+  entities: EntityRead[];
+}
 
 function CitationBadge({ citation, index }: { citation: SearchCitation; index: number }) {
   return (
@@ -25,7 +38,7 @@ function CitationBadge({ citation, index }: { citation: SearchCitation; index: n
         </Badge>
         <div>
           <p className="text-xs text-muted-foreground mb-1">
-            {citation.source_type} &middot; Score: {(citation.relevance_score * 100).toFixed(0)}%
+            {citation.source_type} &middot; Score: {((citation.relevance_score ?? 0) * 100).toFixed(0)}%
           </p>
           <p className="text-sm leading-relaxed">&ldquo;{citation.excerpt}&rdquo;</p>
         </div>
@@ -34,7 +47,7 @@ function CitationBadge({ citation, index }: { citation: SearchCitation; index: n
   );
 }
 
-function RelatedEntityCard({ entity }: { entity: KnowledgeEntity }) {
+function RelatedEntityCard({ entity }: { entity: EntityRead }) {
   return (
     <div className="flex items-center gap-2 rounded-lg border bg-card p-2 text-sm">
       <div className="h-8 w-8 rounded-full bg-secondary flex items-center justify-center text-xs font-bold text-muted-foreground">
@@ -50,7 +63,7 @@ function RelatedEntityCard({ entity }: { entity: KnowledgeEntity }) {
 
 export default function SearchPage() {
   const [query, setQuery] = useState("");
-  const [result, setResult] = useState<SearchResult | null>(null);
+  const [result, setResult] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<"up" | "down" | null>(null);
@@ -70,7 +83,7 @@ export default function SearchPage() {
     setFeedback(null);
 
     try {
-      const data = await apiClient.post<SearchResult>("/v1/search/ask", {
+      const data = await apiClient.post<SearchResponse>("/v1/search/ask", {
         query: trimmed,
       });
       setResult(data);
@@ -193,14 +206,14 @@ export default function SearchPage() {
             </Card>
           )}
 
-          {result.related_entities.length > 0 && (
+          {result.entities.length > 0 && (
             <Card>
               <CardHeader>
                 <CardTitle className="text-lg">Related Entities</CardTitle>
               </CardHeader>
               <CardContent>
                 <div className="flex flex-wrap gap-2">
-                  {result.related_entities.map((entity) => (
+                  {result.entities.map((entity) => (
                     <RelatedEntityCard key={entity.id} entity={entity} />
                   ))}
                 </div>

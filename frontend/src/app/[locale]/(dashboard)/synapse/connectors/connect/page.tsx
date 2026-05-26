@@ -10,6 +10,7 @@ import {
 } from "@/components/ui";
 import { Button } from "@/components/ui";
 import { ROUTES } from "@/lib/constants";
+import { apiClient } from "@/lib/api-client";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import Link from "next/link";
 
@@ -22,6 +23,15 @@ const availableConnectors = [
   { type: "google_drive", name: "Google Drive", description: "Docs, sheets, and files", icon: "📁" },
 ];
 
+interface ConnectorRead {
+  id: string;
+  connector_type: string;
+  is_connected: boolean;
+  display_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export default function ConnectConnectorPage() {
   const [connecting, setConnecting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -30,15 +40,22 @@ export default function ConnectConnectorPage() {
     setConnecting(connectorType);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/connectors/${connectorType}/auth-url`, {
-        method: "POST",
+      // Step 1: Create connector
+      const connector = await apiClient.post<ConnectorRead>("/v1/connectors", {
+        connector_type: connectorType,
       });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.detail || "Failed to get auth URL");
-      }
-      const data = await res.json();
-      // Redirect to OAuth provider
+
+      // Step 2: Get OAuth URL
+      const redirectUri = `${window.location.origin}${ROUTES.SYNAPSE_CONNECTORS}`;
+      const data = await apiClient.get<{ auth_url: string }>(
+        `/v1/connectors/${connector.id}/auth-url`,
+        { params: { redirect_uri: redirectUri } },
+      );
+
+      // Step 3: Store connector ID so the callback page can use it
+      sessionStorage.setItem("pending_connector_id", connector.id);
+
+      // Step 4: Redirect to OAuth provider
       if (data.auth_url) {
         window.location.href = data.auth_url;
       }

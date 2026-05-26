@@ -21,7 +21,7 @@ import { apiClient } from "@/lib/api-client";
 import { ROUTES } from "@/lib/constants";
 import { Share2, Search, LayoutGrid, GitFork } from "lucide-react";
 import { GraphVisualization } from "@/components/synapse/knowledge-graph/graph-visualization";
-import type { KnowledgeEntity, EntityRelationship } from "@/types";
+import type { EntityRead, RelationshipRead } from "@/lib/api";
 
 const entityTypeColors: Record<string, string> = {
   person: "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300",
@@ -32,7 +32,7 @@ const entityTypeColors: Record<string, string> = {
   system: "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300",
 };
 
-function EntityCard({ entity }: { entity: KnowledgeEntity }) {
+function EntityCard({ entity }: { entity: EntityRead }) {
   const colorClass = entityTypeColors[entity.entity_type] || "bg-secondary text-secondary-foreground";
 
   return (
@@ -48,16 +48,16 @@ function EntityCard({ entity }: { entity: KnowledgeEntity }) {
         </CardHeader>
         <CardContent>
           <p className="text-xs text-muted-foreground line-clamp-2">
-            {entity.summary || "No summary available"}
+            {entity.description || "No description available"}
           </p>
-          {entity.aliases.length > 0 && (
+          {entity.source_document_ids && entity.source_document_ids.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1">
-              {entity.aliases.slice(0, 3).map((alias) => (
+                {entity.source_document_ids.slice(0, 3).map((docId: string) => (
                 <span
-                  key={alias}
+                  key={docId}
                   className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground"
                 >
-                  {alias}
+                  {docId.slice(0, 8)}...
                 </span>
               ))}
             </div>
@@ -70,8 +70,8 @@ function EntityCard({ entity }: { entity: KnowledgeEntity }) {
 
 export default function KnowledgeGraphPage() {
   const router = useRouter();
-  const [entities, setEntities] = useState<KnowledgeEntity[]>([]);
-  const [relationships, setRelationships] = useState<EntityRelationship[]>([]);
+  const [entities, setEntities] = useState<EntityRead[]>([]);
+  const [relationships, setRelationships] = useState<RelationshipRead[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
@@ -81,8 +81,8 @@ export default function KnowledgeGraphPage() {
     const load = async () => {
       try {
         const [entityData, relData] = await Promise.all([
-          apiClient.get<KnowledgeEntity[]>("/v1/knowledge/entities"),
-          apiClient.get<EntityRelationship[]>("/v1/knowledge/relationships"),
+          apiClient.get<EntityRead[]>("/v1/knowledge/entities"),
+          apiClient.get<RelationshipRead[]>("/v1/knowledge/relationships"),
         ]);
         setEntities(entityData);
         setRelationships(relData);
@@ -102,8 +102,7 @@ export default function KnowledgeGraphPage() {
       const q = searchQuery.toLowerCase();
       if (
         !e.name.toLowerCase().includes(q) &&
-        !e.summary?.toLowerCase().includes(q) &&
-        !e.aliases.some((a) => a.toLowerCase().includes(q))
+        !e.description?.toLowerCase().includes(q)
       ) {
         return false;
       }

@@ -16,24 +16,24 @@ import {
 import { apiClient } from "@/lib/api-client";
 import { ROUTES } from "@/lib/constants";
 import { ArrowLeft, Share2 } from "lucide-react";
-import type { KnowledgeEntity, EntityRelationship } from "@/types";
+import type { EntityWithNeighbors, RelationshipRead } from "@/lib/api";
 
 export default function EntityDetailPage() {
   const params = useParams();
   const entityId = params.entityId as string;
 
-  const [entity, setEntity] = useState<KnowledgeEntity | null>(null);
-  const [relationships, setRelationships] = useState<EntityRelationship[]>([]);
+  const [data, setData] = useState<EntityWithNeighbors | null>(null);
+  const [relationships, setRelationships] = useState<RelationshipRead[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const load = async () => {
       try {
-        const [entityData, relData] = await Promise.all([
-          apiClient.get<KnowledgeEntity>(`/v1/knowledge/entities/${entityId}`),
-          apiClient.get<EntityRelationship[]>(`/v1/knowledge/entities/${entityId}/relationships`),
+        const [entityWithNeighbors, relData] = await Promise.all([
+          apiClient.get<EntityWithNeighbors>(`/v1/knowledge/entities/${entityId}`),
+          apiClient.get<RelationshipRead[]>(`/v1/knowledge/entities/${entityId}/relationships`),
         ]);
-        setEntity(entityData);
+        setData(entityWithNeighbors);
         setRelationships(relData);
       } catch {
         // noop
@@ -61,7 +61,7 @@ export default function EntityDetailPage() {
     );
   }
 
-  if (!entity) {
+  if (!data || !data.entity) {
     return (
       <div className="space-y-6 pb-8">
         <Link
@@ -79,6 +79,8 @@ export default function EntityDetailPage() {
       </div>
     );
   }
+
+  const entity = data.entity;
 
   const outgoingRelationships = relationships.filter(
     (r) => r.source_entity_id === entityId,
@@ -114,20 +116,20 @@ export default function EntityDetailPage() {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          {entity.summary && (
+          {entity.description && (
             <div>
-              <h3 className="text-sm font-medium text-muted-foreground mb-1">Summary</h3>
-              <p className="text-sm leading-relaxed">{entity.summary}</p>
+              <h3 className="text-sm font-medium text-muted-foreground mb-1">Description</h3>
+              <p className="text-sm leading-relaxed">{entity.description}</p>
             </div>
           )}
 
-          {entity.aliases.length > 0 && (
+          {entity.source_document_ids.length > 0 && (
             <div>
-              <h3 className="text-sm font-medium text-muted-foreground mb-1">Also Known As</h3>
+              <h3 className="text-sm font-medium text-muted-foreground mb-1">Source Documents</h3>
               <div className="flex flex-wrap gap-1">
-                {entity.aliases.map((alias) => (
-                  <Badge key={alias} variant="secondary">
-                    {alias}
+                {entity.source_document_ids.map((docId: string) => (
+                  <Badge key={docId} variant="secondary">
+                    {docId.slice(0, 8)}...
                   </Badge>
                 ))}
               </div>
@@ -142,8 +144,8 @@ export default function EntityDetailPage() {
               <p>{new Date(entity.created_at).toLocaleDateString()}</p>
             </div>
             <div>
-              <span className="text-muted-foreground">Updated</span>
-              <p>{new Date(entity.updated_at).toLocaleDateString()}</p>
+              <span className="text-muted-foreground">Version</span>
+              <p>v{entity.version}</p>
             </div>
           </div>
         </CardContent>

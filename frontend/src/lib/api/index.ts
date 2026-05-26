@@ -9,32 +9,34 @@
 import { apiClient } from "@/lib/api-client";
 export { apiClient } from "@/lib/api-client";
 
-// Re-export generated types (auth, users, conversations, RAG, knowledge entities, etc.)
+// Import generated schema types directly from the schema file.
+// These are re-exported for convenience — pages import from "@/lib/api".
 export type {
   components,
   paths,
   operations,
 } from "./schema";
+import type { components as SchemaComponents } from "./schema";
 
-// Convenience type to extract schema type
-type Schema<T extends keyof components["schemas"]> = components["schemas"][T];
+// Convenience type to extract a schema type by name
+type SchemaType<T extends keyof SchemaComponents["schemas"]> = SchemaComponents["schemas"][T];
 
 // ---------------------------------------------------------------------------
 // Generated schema types (re-exported for convenience)
 // ---------------------------------------------------------------------------
-export type EntityRead = Schema<"EntityRead">;
-export type EntityVersionRead = Schema<"EntityVersionRead">;
-export type RelationshipRead = Schema<"RelationshipRead">;
-export type AliasRead = Schema<"AliasRead">;
-export type EntityWithNeighbors = Schema<"EntityWithNeighbors">;
-export type SubgraphResponse = Schema<"SubgraphResponse">;
-export type ResolveResponse = Schema<"ResolveResponse">;
-export type MergeResponse = Schema<"MergeResponse">;
-export type GraphQueryResponse = Schema<"GraphQueryResponse">;
-export type UserRead = Schema<"UserRead">;
-export type ConversationRead = Schema<"ConversationRead">;
-export type ConnectorRead = Schema<"ConnectorRead">;
-export type WebhookRead = Schema<"WebhookRead">;
+export type EntityRead = SchemaType<"EntityRead">;
+export type EntityVersionRead = SchemaType<"EntityVersionRead">;
+export type RelationshipRead = SchemaType<"RelationshipRead">;
+export type AliasRead = SchemaType<"AliasRead">;
+export type EntityWithNeighbors = SchemaType<"EntityWithNeighbors">;
+export type SubgraphResponse = SchemaType<"SubgraphResponse">;
+export type ResolveResponse = SchemaType<"ResolveResponse">;
+export type MergeResponse = SchemaType<"MergeResponse">;
+export type GraphQueryResponse = SchemaType<"GraphQueryResponse">;
+export type UserRead = SchemaType<"UserRead">;
+export type ConversationRead = SchemaType<"ConversationRead">;
+export type ConnectorRead = SchemaType<"ConnectorRead">;
+export type WebhookRead = SchemaType<"WebhookRead">;
 
 // ---------------------------------------------------------------------------
 // Synapse-specific response types (match actual backend responses)
@@ -212,6 +214,17 @@ class TypedApiClient {
   // Knowledge Graph / Entities
   // -----------------------------------------------------------------------
 
+  private toParams(
+    obj?: Record<string, string | number | undefined>,
+  ): Record<string, string> | undefined {
+    if (!obj) return undefined;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== undefined && v !== null) out[k] = String(v);
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
   async listEntities(params?: {
     entity_type?: string;
     q?: string;
@@ -219,7 +232,7 @@ class TypedApiClient {
     limit?: number;
   }): Promise<EntityRead[]> {
     return apiClient.get<EntityRead[]>("/v1/knowledge/entities", {
-      params: params as Record<string, string>,
+      params: this.toParams(params),
     });
   }
 
@@ -235,7 +248,7 @@ class TypedApiClient {
   ): Promise<SubgraphResponse> {
     return apiClient.get<SubgraphResponse>(
       `/v1/knowledge/entities/${entityId}/graph`,
-      { params: params as Record<string, string> },
+      { params: this.toParams(params) },
     );
   }
 
@@ -245,7 +258,7 @@ class TypedApiClient {
     limit?: number;
   }): Promise<EntityRead[]> {
     return apiClient.get<EntityRead[]>("/v1/knowledge/search", {
-      params: params as Record<string, string>,
+      params: this.toParams(params),
     });
   }
 
@@ -256,7 +269,7 @@ class TypedApiClient {
     limit?: number;
   }): Promise<RelationshipRead[]> {
     return apiClient.get<RelationshipRead[]>("/v1/knowledge/relationships", {
-      params: params as Record<string, string>,
+      params: this.toParams(params),
     });
   }
 
@@ -271,7 +284,7 @@ class TypedApiClient {
     limit?: number;
   }): Promise<ConflictListItem[]> {
     return apiClient.get<ConflictListItem[]>("/v1/conflicts", {
-      params: params as Record<string, string>,
+      params: this.toParams(params),
     });
   }
 
@@ -311,7 +324,7 @@ class TypedApiClient {
     limit?: number;
   }): Promise<DecisionListItem[]> {
     return apiClient.get<DecisionListItem[]>("/v1/decisions", {
-      params: params as Record<string, string>,
+      params: this.toParams(params),
     });
   }
 
@@ -326,7 +339,7 @@ class TypedApiClient {
     date_to?: string;
   }): Promise<{ items: DecisionListItem[]; total: number }> {
     return apiClient.get("/v1/decisions/search", {
-      params: params as Record<string, string>,
+      params: this.toParams(params),
     });
   }
 
@@ -339,7 +352,7 @@ class TypedApiClient {
     limit?: number;
   }): Promise<OnboardingPathListItem[]> {
     return apiClient.get<OnboardingPathListItem[]>("/v1/onboarding", {
-      params: params as Record<string, string>,
+      params: this.toParams(params),
     });
   }
 
@@ -359,7 +372,7 @@ class TypedApiClient {
     limit?: number;
   }): Promise<StalenessListResponse> {
     return apiClient.get<StalenessListResponse>("/v1/staleness", {
-      params: params as Record<string, string>,
+      params: this.toParams(params),
     });
   }
 
@@ -384,7 +397,7 @@ class TypedApiClient {
     limit?: number;
   }): Promise<QueryLogsResponse> {
     return apiClient.get<QueryLogsResponse>("/v1/analytics/queries", {
-      params: params as Record<string, string>,
+      params: this.toParams(params),
     });
   }
 }

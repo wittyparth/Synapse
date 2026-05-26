@@ -10,20 +10,25 @@ import {
   Skeleton,
 } from "@/components/ui";
 import { apiClient } from "@/lib/api-client";
-import { BarChart3, FileText, GitBranch, AlertTriangle } from "lucide-react";
-import type { AnalyticsData } from "@/types";
+import type { AnalyticsDashboard, KnowledgeGapsResponse } from "@/lib/api";
+import { FileText, BarChart3, GitBranch, AlertTriangle } from "lucide-react";
 
 export default function AnalyticsPage() {
-  const [data, setData] = useState<AnalyticsData | null>(null);
+  const [dashboard, setDashboard] = useState<AnalyticsDashboard | null>(null);
+  const [knowledgeGaps, setKnowledgeGaps] = useState<KnowledgeGapsResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const load = async () => {
       try {
-        const result = await apiClient.get<AnalyticsData>("/v1/analytics/dashboard");
-        setData(result);
+        const [dash, gaps] = await Promise.all([
+          apiClient.get<AnalyticsDashboard>("/v1/analytics/dashboard"),
+          apiClient.get<KnowledgeGapsResponse>("/v1/analytics/gaps"),
+        ]);
+        setDashboard(dash);
+        setKnowledgeGaps(gaps);
       } catch {
-        // Will show loading skeletons
+        // noop
       } finally {
         setLoading(false);
       }
@@ -47,14 +52,6 @@ export default function AnalyticsPage() {
             </Card>
           ))}
         </div>
-        <Card>
-          <CardHeader>
-            <Skeleton className="h-5 w-40" />
-          </CardHeader>
-          <CardContent>
-            <Skeleton className="h-40 w-full" />
-          </CardContent>
-        </Card>
       </div>
     );
   }
@@ -70,23 +67,12 @@ export default function AnalyticsPage() {
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-sm font-medium text-muted-foreground">
-              Documents
-            </CardTitle>
-            <FileText className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <p className="text-2xl font-bold">{data?.total_documents ?? 0}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">
-              Entities
+              Events (30d)
             </CardTitle>
             <BarChart3 className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <p className="text-2xl font-bold">{data?.total_entities ?? 0}</p>
+            <p className="text-2xl font-bold">{dashboard?.events_30d ?? 0}</p>
           </CardContent>
         </Card>
         <Card>
@@ -97,118 +83,58 @@ export default function AnalyticsPage() {
             <GitBranch className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <p className="text-2xl font-bold">{data?.total_decisions ?? 0}</p>
+            <p className="text-2xl font-bold">{dashboard?.total_decisions ?? 0}</p>
           </CardContent>
         </Card>
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-sm font-medium text-muted-foreground">
-              Conflicts
+              Queries (30d)
+            </CardTitle>
+            <FileText className="h-4 w-4 text-muted-foreground" />
+          </CardHeader>
+          <CardContent>
+            <p className="text-2xl font-bold">{dashboard?.queries_30d ?? 0}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-sm font-medium text-muted-foreground">
+              Unanswered
             </CardTitle>
             <AlertTriangle className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <p className="text-2xl font-bold">{data?.total_conflicts ?? 0}</p>
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Knowledge Gaps</CardTitle>
-            <CardDescription>
-              Topics with thin document coverage
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {data?.knowledge_gaps && data.knowledge_gaps.length > 0 ? (
-              <div className="space-y-3">
-                {data.knowledge_gaps.map((gap) => (
-                  <div key={gap.topic} className="flex items-center justify-between">
-                    <span className="text-sm font-medium">{gap.topic}</span>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs text-muted-foreground">
-                        {gap.document_count} docs
-                      </span>
-                      <div className="h-2 w-24 rounded-full bg-secondary overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-destructive"
-                          style={{
-                            width: `${Math.min(100, gap.gap_score * 100)}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground py-4 text-center">
-                No knowledge gap data available
-              </p>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-lg">Popular Queries</CardTitle>
-            <CardDescription>Most frequently asked questions</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {data?.popular_queries && data.popular_queries.length > 0 ? (
-              <div className="space-y-3">
-                {data.popular_queries.map((q) => (
-                  <div key={q.query} className="flex items-center justify-between">
-                    <span className="text-sm truncate flex-1 mr-2">{q.query}</span>
-                    <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">
-                      {q.count}×
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground py-4 text-center">
-                No query data yet
-              </p>
-            )}
+            <p className="text-2xl font-bold">{dashboard?.queries_without_answers ?? 0}</p>
           </CardContent>
         </Card>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-lg">Search Quality Trend</CardTitle>
-          <CardDescription>Answer faithfulness over time</CardDescription>
+          <CardTitle className="text-lg">Knowledge Gaps</CardTitle>
+          <CardDescription>
+            Topics with unanswered queries
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          {data?.search_quality_trend && data.search_quality_trend.length > 0 ? (
-            <div className="flex items-end gap-2 h-32">
-              {data.search_quality_trend.map((point) => (
-                <div
-                  key={point.date}
-                  className="flex-1 flex flex-col items-center gap-1"
-                >
-                  <div
-                    className="w-full rounded-t bg-primary/80 transition-all"
-                    style={{
-                      height: `${point.faithfulness * 100}%`,
-                      minHeight: "4px",
-                    }}
-                  />
-                  <span className="text-[10px] text-muted-foreground">
-                    {new Date(point.date).toLocaleDateString(undefined, {
-                      month: "short",
-                      day: "numeric",
-                    })}
+          {knowledgeGaps && knowledgeGaps.knowledge_gaps.length > 0 ? (
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                {knowledgeGaps.total_unanswered_queries} unanswered queries
+              </p>
+              {knowledgeGaps.knowledge_gaps.map((gap) => (
+                <div key={gap.topic} className="flex items-center justify-between">
+                  <span className="text-sm font-medium">{gap.topic}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {gap.frequency}×
                   </span>
                 </div>
               ))}
             </div>
           ) : (
             <p className="text-sm text-muted-foreground py-4 text-center">
-              No quality data yet
+              No knowledge gap data available
             </p>
           )}
         </CardContent>
