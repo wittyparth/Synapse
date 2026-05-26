@@ -399,3 +399,96 @@ class DocumentProcessor:
         # Add chunked pages to original document
         document.chunked_pages = chunked_pages
         return document
+
+
+class ParentChildChunk:
+    """A parent chunk (for context) and its corresponding child chunk (for retrieval)."""
+    def __init__(
+        self,
+        parent_id: str,
+        child_id: str,
+        parent_content: str,
+        child_content: str,
+        chunk_num: int,
+        parent_chunk_num: int,
+        metadata: dict[str, Any] | None = None
+    ):
+        self.parent_id = parent_id
+        self.child_id = child_id
+        self.parent_content = parent_content
+        self.child_content = child_content
+        self.chunk_num = chunk_num
+        self.parent_chunk_num = parent_chunk_num
+        self.metadata = metadata or {}
+
+
+class ParentChildChunker:
+    """Hierarchical chunking: 2048-token parents + 256-token children.
+    
+    When a child is retrieved, return its parent for generation context.
+    """
+    PARENT_SIZE = 2048
+    CHILD_SIZE = 256
+    OVERLAP = 32
+    
+    def chunk(self, content: str, doc_id: str, metadata: dict[str, Any] | None = None) -> list[ParentChildChunk]:
+        """Split content into parent-child chunks."""
+        import uuid
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+        
+        parent_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=self.PARENT_SIZE,
+            chunk_overlap=int(self.PARENT_SIZE * 0.1),
+            length_function=len
+        )
+        
+        child_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=self.CHILD_SIZE,
+            chunk_overlap=self.OVERLAP,
+            length_function=len
+        )
+        
+        results = []
+        parent_texts = parent_splitter.split_text(content)
+        
+        global_child_num = 0
+        for p_num, p_text in enumerate(parent_texts):
+            p_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"parent_{doc_id}_{p_num}"))
+            child_texts = child_splitter.split_text(p_text)
+            
+            for c_text in child_texts:
+                c_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"child_{doc_id}_{global_child_num}"))
+                results.append(ParentChildChunk(
+                    parent_id=p_id,
+                    child_id=c_id,
+                    parent_content=p_text,
+                    child_content=c_text,
+                    chunk_num=global_child_num,
+                    parent_chunk_num=p_num,
+                    metadata=metadata
+                ))
+                global_child_num += 1
+                
+        return results
+
+
+def prepend_document_context(chunk: str, title: str, author: str | None, date: str | None, summary: str | None = None) -> str:
+    """Prepend document context to chunk text before embedding.
+    
+    Improves retrieval for context-ambiguous chunks.
+    """
+    context_parts = []
+    if title:
+        context_parts.append(f"Title: {title}")
+    if author:
+        context_parts.append(f"Author: {author}")
+    if date:
+        context_parts.append(f"Date: {date}")
+    if summary:
+        context_parts.append(f"Summary: {summary}")
+        
+    if not context_parts:
+        return chunk
+        
+    context_prefix = " | ".join(context_parts)
+    return f"[{context_prefix}]\n\n{chunk}"

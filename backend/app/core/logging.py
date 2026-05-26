@@ -76,3 +76,8 @@ def setup_logging() -> None:
     # Avoid adding duplicate filters
     if not any(isinstance(f, PiiRedactionFilter) for f in root_logger.filters):
         root_logger.addFilter(PiiRedactionFilter())
+
+
+from app.core.logging_config import configure_structlog
+import os
+configure_structlog(os.getenv("ENVIRONMENT", "production"))

@@ -63,6 +63,33 @@ class BaseRetrievalService(ABC):
         """
         pass
 
+    @abstractmethod
+    async def retrieve_with_parent_context(
+        self,
+        query: str,
+        collection_name: str,
+        parent_collection_name: str,
+        limit: int = 5,
+        min_score: float = 0.0,
+        filter: str = "",
+        use_reranker: bool = False,
+    ) -> list[SearchResult]:
+        """Retrieve child chunks, then fetch their parent chunks for context.
+
+        Args:
+            query: The search query text.
+            collection_name: Name of the child collection to search.
+            parent_collection_name: Name of the parent collection.
+            limit: Maximum number of results to return.
+            min_score: Minimum similarity score threshold.
+            filter: Optional filter expression.
+            use_reranker: Whether to use reranking.
+
+        Returns:
+            List of SearchResult objects containing parent content.
+        """
+        pass
+
 
 class RetrievalService(BaseRetrievalService):
     """High-level retrieval service with multi-stage pipeline.
@@ -384,3 +411,66 @@ class RetrievalService(BaseRetrievalService):
             filter=filter_expr,
             use_reranker=use_reranker,
         )
+
+    async def retrieve_with_parent_context(
+        self,
+        query: str,
+        collection_name: str,
+        parent_collection_name: str,
+        limit: int = 5,
+        min_score: float = 0.0,
+        filter: str = "",
+        use_reranker: bool = False,
+    ) -> list[SearchResult]:
+        """Retrieve child chunks, then fetch their parent chunks for context."""
+        child_results = await self.retrieve(
+            query=query,
+            collection_name=collection_name,
+            limit=limit,
+            min_score=min_score,
+            filter=filter,
+            use_reranker=use_reranker,
+        )
+        if not child_results:
+            return []
+
+        # Extract parent_ids from the child metadata
+        parent_ids = []
+        for r in child_results:
+            pid = r.metadata.get("parent_id")
+            if pid:
+                parent_ids.append(pid)
+
+        if not parent_ids:
+            return child_results
+
+        # Retrieve parent chunks from parent_collection_name
+        parent_map = {}
+        try:
+            if hasattr(self.store, "client"):
+                records = await self.store.client.retrieve(
+                    collection_name=parent_collection_name,
+                    ids=parent_ids,
+                    with_payload=True,
+                )
+                for rec in records:
+                    parent_map[str(rec.id)] = rec.payload.get("content", "")
+        except Exception as e:
+            logger.warning(
+                f"[RETRIEVAL] Failed to retrieve parent chunks from "
+                f"'{parent_collection_name}': {e}"
+            )
+
+        # Map parent content back to results
+        final_results = []
+        for r in child_results:
+            pid = r.metadata.get("parent_id")
+            parent_content = parent_map.get(str(pid)) if pid else None
+            
+            if parent_content:
+                # Keep child content in metadata in case it's needed
+                r.metadata["child_content"] = r.content
+                r.content = parent_content
+            final_results.append(r)
+
+        return final_results

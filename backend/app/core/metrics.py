@@ -106,6 +106,40 @@ knowledge_graph_relationships_total = Gauge(
     "Total relationships in the knowledge graph",
 )
 
+# === Phase 4 Metrics ===
+
+kg_extraction_latency_seconds = Histogram(
+    "synapse_kg_extraction_latency_seconds",
+    "KG extraction latency in seconds",
+    labelnames=["chunk_count"],  # bucket by chunk count range: 1-5, 6-10, 11-20, 20+
+    buckets=(0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 60.0, float("inf")),
+)
+
+rag_retrieval_latency_seconds = Histogram(
+    "synapse_rag_retrieval_latency_seconds",
+    "RAG retrieval latency in seconds by mode",
+    labelnames=["mode"],  # vector, hybrid, graph_enhanced
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, float("inf")),
+)
+
+webhook_delivery_duration_seconds = Histogram(
+    "synapse_webhook_delivery_duration_seconds",
+    "Webhook delivery HTTP request duration",
+    labelnames=["status"],  # success, failed, circuit_open
+    buckets=(0.1, 0.5, 1.0, 2.5, 5.0, 10.0, float("inf")),
+)
+
+onboarding_path_generation_seconds = Histogram(
+    "synapse_onboarding_path_generation_seconds",
+    "Time to generate an onboarding path",
+    buckets=(0.5, 1.0, 2.0, 5.0, 10.0, 30.0, float("inf")),
+)
+
+circuit_breaker_open_total = Gauge(
+    "synapse_circuit_breaker_open_total",
+    "Number of currently open circuit breakers",
+)
+
 
 def register_custom_metrics() -> None:
     """Ensure all custom metrics are registered at startup.
@@ -130,4 +164,9 @@ def register_custom_metrics() -> None:
         conflicts_detected_total,
         knowledge_graph_entities_total,
         knowledge_graph_relationships_total,
+        kg_extraction_latency_seconds,
+        rag_retrieval_latency_seconds,
+        webhook_delivery_duration_seconds,
+        onboarding_path_generation_seconds,
+        circuit_breaker_open_total,
     )

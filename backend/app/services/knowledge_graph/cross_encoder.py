@@ -1,223 +1,96 @@
-"""CrossEncoderService — sentence-transformers cross-encoder for entity resolution.
+"""Cross-Encoder service for high-precision text relevance scoring.
 
-Wraps ``sentence_transformers.CrossEncoder`` with:
-- Lazy model loading: the model is downloaded and loaded on the *first*
-  ``predict()`` call, not at import time.  This avoids slowing down the
-  application startup when the model is not immediately needed.
-- Async-safe: ``model.predict()`` is CPU-bound; we run it in the default
-  asyncio thread-pool executor so it does not block the event loop.
-- Graceful degradation: if ``sentence_transformers`` is not installed,
-  ``is_available()`` returns ``False`` and ``predict()`` raises
-  ``RuntimeError`` with a clear installation hint.
-
-Default model: ``cross-encoder/ms-marco-MiniLM-L-6-v2``
-  - ~22 M parameters, runs on CPU in < 100 ms for ≤ 20 pairs.
-  - Scores are raw logits (higher = more relevant); callers should treat them
-    as relative ranks rather than calibrated probabilities.
-
-Fuzzy pre-filter
-----------------
-``fuzzy_is_same(name_a, name_b, threshold)`` uses ``rapidfuzz`` Levenshtein
-distance for a fast O(n) pre-screen.  The EntityResolver uses this *before*
-invoking the cross-encoder or embedding search to short-circuit obvious
-matches (e.g. typos / variant spellings of the same name).
+Uses sentence-transformers to provide relevance scores between query and document.
+Lazy-loads the model to avoid memory overhead if unused.
+Executes inference in a thread pool to avoid blocking the event loop.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    pass  # sentence_transformers is imported lazily
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Fuzzy pre-filter
-# ---------------------------------------------------------------------------
-
 
 def fuzzy_is_same(name_a: str, name_b: str, *, threshold: int = 3) -> bool:
-    """Return True if *name_a* and *name_b* are likely the same entity name.
-
-    Uses ``rapidfuzz.distance.Levenshtein.distance`` for O(n) edit-distance
-    computation.  Returns ``True`` when the edit distance is strictly less than
-    *threshold* (default 3 — catches single-char typos and common variants).
-
-    Note: this function only compares the *name* strings.  Callers that also
-    have entity-type information should additionally check that the types are
-    compatible before acting on a ``True`` result (see
-    ``EntityResolver._stage1_exact_match``).
-
+    """Pre-filter: check if two names are very similar via Levenshtein distance.
+    
     Args:
-        name_a:    First entity name string.
-        name_b:    Second entity name string.
-        threshold: Maximum edit distance to still consider a match (exclusive).
-                   Default 3 (i.e. distance 0, 1, or 2 → same).
-
+        name_a: First name string
+        name_b: Second name string
+        threshold: Maximum allowed edit distance (exclusive)
+        
     Returns:
-        ``True`` if the edit distance < *threshold*.
+        True if the edit distance is strictly less than threshold
     """
     try:
         from rapidfuzz.distance import Levenshtein
+        dist = Levenshtein.distance(name_a.lower(), name_b.lower())
+        return dist < threshold
     except ImportError:
-        # rapidfuzz not installed — fall back to exact equality
-        logger.debug("rapidfuzz not available; falling back to exact name comparison")
-        return name_a.lower().strip() == name_b.lower().strip()
-
-    a = name_a.lower().strip()
-    b = name_b.lower().strip()
-
-    # Short-circuit: empty strings are never "same"
-    if not a or not b:
+        logger.warning("rapidfuzz not installed, skipping fuzzy match")
         return False
-
-    distance = Levenshtein.distance(a, b)
-    return distance < threshold
-
-
-# ---------------------------------------------------------------------------
-# CrossEncoderService
-# ---------------------------------------------------------------------------
-
-# Sentinel: model has not been loaded yet
-_NOT_LOADED = object()
 
 
 class CrossEncoderService:
-    """Async wrapper around a sentence-transformers CrossEncoder model.
+    """Wraps a sentence-transformers CrossEncoder for relevance scoring."""
 
-    The model is loaded lazily on the first call to :meth:`predict`.  All
-    subsequent calls reuse the already-loaded model.
-
-    This class satisfies the ``CrossEncoderProtocol`` defined in
-    ``app.services.knowledge_graph.resolver``.
-
-    Args:
-        model_name: HuggingFace model identifier for the cross-encoder.
-        cache_dir:  Optional local directory to cache downloaded model files.
-                    Useful for air-gapped deployments or Docker layer caching.
-
-    Example::
-
-        ce = CrossEncoderService()
-        scores = await ce.predict([("query text", "candidate text")])
-        # scores → [0.87]
-    """
-
-    def __init__(
-        self,
-        model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        *,
-        cache_dir: Path | None = None,
-    ) -> None:
-        self._model_name = model_name
-        self._cache_dir = str(cache_dir) if cache_dir is not None else None
-        self._model: object = _NOT_LOADED  # populated lazily
-        self._load_lock = asyncio.Lock()
-
-    # ------------------------------------------------------------------
-    # Public interface
-    # ------------------------------------------------------------------
+    def __init__(self, model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2", *, cache_dir: Path | None = None) -> None:
+        self.model_name = model_name
+        self.cache_dir = cache_dir
+        self._model: Any = None
+        # Thread pool for running CPU-bound model predictions
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cross-encoder")
+        
+    def _load_model(self) -> Any:
+        """Lazy load the model on first use."""
+        if self._model is None:
+            try:
+                from sentence_transformers import CrossEncoder
+                logger.info(f"Loading CrossEncoder model: {self.model_name}")
+                cache_path = str(self.cache_dir) if self.cache_dir else None
+                self._model = CrossEncoder(self.model_name, cache_folder=cache_path)
+            except ImportError:
+                raise ImportError(
+                    "sentence-transformers is not installed. "
+                    "Run: pip install sentence-transformers"
+                )
+        return self._model
 
     def is_available(self) -> bool:
-        """Return True if the ``sentence_transformers`` package is installed.
-
-        Does *not* trigger a model download or load.
-        """
+        """Check if required dependencies are installed."""
         try:
             import sentence_transformers  # noqa: F401
             return True
         except ImportError:
             return False
 
+    def _predict_sync(self, pairs: list[tuple[str, str]]) -> list[float]:
+        """Synchronous prediction function (runs in thread pool)."""
+        if not pairs:
+            return []
+        model = self._load_model()
+        scores = model.predict(pairs)
+        return scores.tolist()
+
     async def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
-        """Score each (query, document) pair with the cross-encoder.
-
+        """Return relevance scores (0-1) for each (query, document) pair.
+        
+        Runs the model prediction in a background thread to prevent blocking 
+        the asyncio event loop.
+        
         Args:
-            pairs: List of ``(query, candidate)`` string tuples.  Both strings
-                   should be short text excerpts (< 512 tokens combined).
-
+            pairs: List of (query, document) string tuples.
+            
         Returns:
-            List of raw relevance scores (one per pair).  Higher is more
-            relevant.  Scores are *not* normalised to [0, 1] — use them for
-            ranking, not as probabilities.
-
-        Raises:
-            RuntimeError: If ``sentence_transformers`` is not installed.
+            List of float scores corresponding to each pair.
         """
         if not pairs:
             return []
-
-        await self._ensure_loaded()
-
+            
         loop = asyncio.get_running_loop()
-        scores: list[float] = await loop.run_in_executor(
-            None,  # use default thread-pool executor
-            self._sync_predict,
-            pairs,
-        )
-        return scores
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    async def _ensure_loaded(self) -> None:
-        """Load the model once (thread-safe via asyncio.Lock)."""
-        if self._model is not _NOT_LOADED:
-            return
-
-        async with self._load_lock:
-            # Double-checked locking: another coroutine may have loaded while
-            # we waited for the lock.
-            if self._model is not _NOT_LOADED:
-                return
-
-            if not self.is_available():
-                raise RuntimeError(
-                    "sentence-transformers is not installed. "
-                    "Install it with: pip install sentence-transformers"
-                )
-
-            logger.info(
-                "Loading cross-encoder model %r (first use)…", self._model_name
-            )
-
-            loop = asyncio.get_running_loop()
-            model = await loop.run_in_executor(None, self._sync_load)
-            self._model = model
-
-            logger.info("Cross-encoder model %r loaded successfully", self._model_name)
-
-    def _sync_load(self) -> object:
-        """Blocking model load — runs in thread pool."""
-        from sentence_transformers import CrossEncoder  # type: ignore[import-untyped]
-
-        kwargs: dict[str, object] = {}
-        if self._cache_dir is not None:
-            kwargs["cache_folder"] = self._cache_dir
-
-        return CrossEncoder(self._model_name, **kwargs)
-
-    def _sync_predict(self, pairs: list[tuple[str, str]]) -> list[float]:
-        """Blocking predict — runs in thread pool."""
-        scores = self._model.predict(pairs)  # type: ignore[union-attr]
-        # sentence-transformers returns numpy array or list; coerce to list[float]
-        try:
-            return [float(s) for s in scores]
-        except TypeError:
-            return [float(scores)]
-
-    # ------------------------------------------------------------------
-    # Repr
-    # ------------------------------------------------------------------
-
-    def __repr__(self) -> str:
-        loaded = self._model is not _NOT_LOADED
-        return (
-            f"CrossEncoderService(model={self._model_name!r}, loaded={loaded})"
-        )
+        return await loop.run_in_executor(self._pool, self._predict_sync, pairs)

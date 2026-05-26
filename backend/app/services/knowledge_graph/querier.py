@@ -35,8 +35,10 @@ class GraphQuerier:
         result = await querier.get_entity_with_neighbors(entity_id, org_id, depth=2)
     """
 
-    def __init__(self, db: AsyncSession) -> None:
+    def __init__(self, db: AsyncSession, qdrant_client: Any = None, embedder: Any = None) -> None:
         self.db = db
+        self.qdrant_client = qdrant_client
+        self.embedder = embedder
 
     # ------------------------------------------------------------------
     # Entity + neighborhood
@@ -105,7 +107,30 @@ class GraphQuerier:
     ) -> dict[str, Any] | None:
         """Find a single entity by name (ILIKE search, returns first match)."""
         entities, _ = await entity_repo.search_entities(self.db, org_id, query=name.strip(), limit=1)
-        return _entity_to_dict(entities[0]) if entities else None
+        if entities:
+            return _entity_to_dict(entities[0])
+
+        # Stage 2: Fall back to vector similarity search in Qdrant
+        if self.qdrant_client and self.embedder:
+            try:
+                query_vector = self.embedder.embed_query(name.strip())
+                collection_name = f"org_{org_id}_entities"
+                results = await self.qdrant_client.search(
+                    collection_name=collection_name,
+                    query_vector=query_vector,
+                    limit=3,
+                )
+                for hit in results:
+                    ent_id_str = hit.payload.get("id") or hit.payload.get("entity_id")
+                    if ent_id_str:
+                        ent_id = UUID(ent_id_str)
+                        entity = await entity_repo.get_current_entity_by_id(self.db, ent_id)
+                        if entity:
+                            return _entity_to_dict(entity)
+            except Exception as e:
+                logger.warning("Qdrant vector search failed in find_by_name: %s", e)
+
+        return None
 
     # ------------------------------------------------------------------
     # Subgraph (visualization)
@@ -174,25 +199,57 @@ class GraphQuerier:
         entity_types: list[str] | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
-        """Search current entities by name (ILIKE) with optional type filter.
+        """Search entities by query string with two-stage hybrid retrieval.
 
-        Returns a list of entity dicts suitable for frontend rendering.
+        Stage 1: PostgreSQL ILIKE match (fast, exact substring).
+        Stage 2: If no ILIKE results, falls back to Qdrant vector similarity search.
+        entity_types filter is applied in the DB WHERE clause for efficiency.
         """
-        entities, _ = await entity_repo.search_entities(
-            self.db,
-            org_id,
-            query=query,
-            limit=limit,
-        )
+        from sqlalchemy import select
+        from app.db.models.entity import GraphEntity
 
-        results: list[dict[str, Any]] = []
-        for entity in entities:
-            if entity_types and entity.entity_type not in entity_types:
-                continue
-            if len(results) >= limit:
-                break
-            results.append(_entity_to_dict(entity))
-        return results
+        conditions = [
+            GraphEntity.organization_id == org_id,
+            GraphEntity.is_current.is_(True),
+        ]
+        if query:
+            conditions.append(GraphEntity.name.ilike(f"%{query.strip()}%"))
+        if entity_types:
+            conditions.append(GraphEntity.entity_type.in_(entity_types))
+
+        stmt = select(GraphEntity).where(*conditions).order_by(GraphEntity.name.asc()).limit(limit)
+        res = await self.db.execute(stmt)
+        entities = list(res.scalars().all())
+
+        if not entities and self.qdrant_client and self.embedder and query:
+            try:
+                query_vector = self.embedder.embed_query(query.strip())
+                collection_name = f"org_{org_id}_entities"
+                results = await self.qdrant_client.search(
+                    collection_name=collection_name,
+                    query_vector=query_vector,
+                    limit=limit,
+                )
+                ent_ids = []
+                for hit in results:
+                    ent_id_str = hit.payload.get("id") or hit.payload.get("entity_id")
+                    if ent_id_str:
+                        ent_ids.append(UUID(ent_id_str))
+                
+                if ent_ids:
+                    stmt = select(GraphEntity).where(
+                        GraphEntity.id.in_(ent_ids),
+                        GraphEntity.organization_id == org_id,
+                        GraphEntity.is_current.is_(True)
+                    )
+                    if entity_types:
+                        stmt = stmt.where(GraphEntity.entity_type.in_(entity_types))
+                    res = await self.db.execute(stmt)
+                    entities = list(res.scalars().all())
+            except Exception as e:
+                logger.warning("Qdrant vector search failed in search_by_query: %s", e)
+
+        return [_entity_to_dict(e) for e in entities]
 
     # ------------------------------------------------------------------
     # Decision graph
@@ -345,6 +402,86 @@ class GraphQuerier:
             }
             for v in versions
         ]
+
+    async def natural_language_query(
+        self,
+        query: str,
+        org_id: UUID,
+    ) -> dict[str, Any]:
+        """Extract entity mentions from query, get 1-2 hop neighbors, and return subgraph data."""
+        from sqlalchemy import select
+        from app.db.models.entity import GraphEntity
+
+        # 1. Fetch all current entities for name matching
+        stmt = select(GraphEntity).where(
+            GraphEntity.organization_id == org_id,
+            GraphEntity.is_current == True
+        )
+        res = await self.db.execute(stmt)
+        all_entities = res.scalars().all()
+
+        # 2. Extract entity mentions by case-insensitive name matching
+        query_lower = query.lower()
+        mentioned_entities = []
+        for ent in all_entities:
+            if ent.name.lower() in query_lower:
+                mentioned_entities.append(ent)
+
+        nodes_map = {}
+        edges_map = {}
+        query_entities_names = []
+
+        # 3. Traverse 1-2 hops for each mentioned entity using get_entity_subgraph
+        for ent in mentioned_entities:
+            query_entities_names.append(ent.name)
+            try:
+                sub_nodes, sub_edges = await entity_repo.get_entity_subgraph(
+                    self.db,
+                    ent.id,
+                    org_id,
+                    max_depth=2,
+                )
+                for node in sub_nodes:
+                    nodes_map[node["id"]] = node
+                for edge in sub_edges:
+                    edges_map[edge["id"]] = edge
+            except Exception as e:
+                logger.warning(
+                    "Failed to get subgraph for entity %s during NL query: %s",
+                    ent.name,
+                    e
+                )
+
+        return {
+            "nodes": list(nodes_map.values()),
+            "edges": list(edges_map.values()),
+            "query_entities": query_entities_names,
+        }
+
+    async def get_entities_active_at(
+        self,
+        org_id: UUID,
+        at_time: datetime,
+        db: AsyncSession | None = None,
+    ) -> list[dict[str, Any]]:
+        """Query entities that were active/valid at a specific point in time."""
+        from sqlalchemy import select, or_
+        from app.db.models.entity import GraphEntity
+
+        session = db or self.db
+
+        stmt = select(GraphEntity).where(
+            GraphEntity.organization_id == org_id,
+            GraphEntity.valid_from <= at_time,
+            or_(
+                GraphEntity.valid_until.is_(None),
+                GraphEntity.valid_until > at_time
+            )
+        ).order_by(GraphEntity.name.asc())
+
+        res = await session.execute(stmt)
+        entities = res.scalars().all()
+        return [_entity_to_dict(e) for e in entities]
 
 
 # ---------------------------------------------------------------------------

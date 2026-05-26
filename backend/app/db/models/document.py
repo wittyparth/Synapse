@@ -63,6 +63,9 @@ class UnifiedDocument(TimestampMixin, SQLModel, table=True):
     last_indexed_at: datetime | None = Field(
         default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"nullable": True}
     )
+    last_kg_processed_at: datetime | None = Field(
+        default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"nullable": True}
+    )
 
     def __repr__(self) -> str:
         return f"<UnifiedDocument(id={self.id}, title={self.title}, source={self.source_type})>"

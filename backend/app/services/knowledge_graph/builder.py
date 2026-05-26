@@ -78,6 +78,16 @@ class EntityRepoProtocol(Protocol):
         extraction_confidence: float = 1.0,
     ) -> object: ...
 
+    async def update_relationship(
+        self,
+        db: AsyncSession,
+        rel: object,
+        *,
+        description: str | None = None,
+        properties: dict[str, Any] | None = None,
+        source_document_ids: list[str] | None = None,
+    ) -> object: ...
+
     async def create_alias(
         self,
         db: AsyncSession,
@@ -265,6 +275,7 @@ class GraphBuilder:
         stats_merged: int = 0
         stats_aliased: int = 0
         name_to_id: dict[str, UUID] = {}
+        newly_created_entity_ids: list[UUID] = []
 
         doc_id_str = str(document_id)
 
@@ -276,6 +287,9 @@ class GraphBuilder:
                 )
                 if resolution.action == "create_new":
                     stats_created += 1
+                    resolved_id = await self._get_entity_id_for_name(ent_name, org_id)
+                    if resolved_id and not entity.description:
+                        newly_created_entity_ids.append(resolved_id)
                 elif resolution.action == "merge":
                     stats_merged += 1
                 elif resolution.action == "alias":
@@ -303,6 +317,8 @@ class GraphBuilder:
 
         # ---- (e) Create relationships ----
         stats_relationships: int = 0
+        from app.db.models.relationship import GraphRelationship
+        from sqlalchemy import select
 
         for rel in all_relationships:
             source_id = name_to_id.get(rel.source_entity_name)
@@ -315,17 +331,35 @@ class GraphBuilder:
                 )
                 continue
             try:
-                await self.entity_repo.create_relationship(
-                    self.db,
-                    organization_id=org_id,
-                    source_entity_id=source_id,
-                    target_entity_id=target_id,
-                    relationship_type=rel.relationship_type,
-                    description=rel.description,
-                    properties={"source_quote": rel.source_quote},
-                    source_document_ids=[doc_id_str],
-                    extraction_confidence=rel.confidence,
+                # Check for existing relationship for deduplication
+                stmt = select(GraphRelationship).where(
+                    GraphRelationship.organization_id == org_id,
+                    GraphRelationship.source_entity_id == source_id,
+                    GraphRelationship.target_entity_id == target_id,
+                    GraphRelationship.relationship_type == rel.relationship_type,
+                    GraphRelationship.is_current == True
                 )
+                res = await self.db.execute(stmt)
+                existing_rel = res.scalar_one_or_none()
+
+                if existing_rel:
+                    await self.entity_repo.update_relationship(
+                        self.db,
+                        existing_rel,
+                        source_document_ids=[doc_id_str],
+                    )
+                else:
+                    await self.entity_repo.create_relationship(
+                        self.db,
+                        organization_id=org_id,
+                        source_entity_id=source_id,
+                        target_entity_id=target_id,
+                        relationship_type=rel.relationship_type,
+                        description=rel.description,
+                        properties={"source_quote": rel.source_quote},
+                        source_document_ids=[doc_id_str],
+                        extraction_confidence=rel.confidence,
+                    )
                 stats_relationships += 1
             except Exception as exc:
                 logger.warning(
@@ -344,6 +378,15 @@ class GraphBuilder:
                         "error_type": type(exc).__name__,
                     }
                 )
+
+        # ---- (f) Description synthesis for newly created entities ----
+        if newly_created_entity_ids and (llm or self.llm):
+            active_llm = llm or self.llm
+            for ent_id in newly_created_entity_ids:
+                try:
+                    await self._synthesize_entity_description(ent_id, org_id, active_llm)
+                except Exception as exc:
+                    logger.warning("Failed description synthesis for entity %s: %s", ent_id, exc)
 
         elapsed = (datetime.now(UTC) - start).total_seconds()
         logger.info(
@@ -367,7 +410,7 @@ class GraphBuilder:
             "elapsed_seconds": round(elapsed, 3),
         }
 
-    async def nightly_consolidation(self, org_id: UUID) -> dict[str, Any]:
+    async def nightly_consolidation(self, org_id: UUID, *, use_celery: bool = False) -> dict[str, Any]:
         """Nightly consolidation run for an organization.
 
         Processes unindexed documents and discovers cross-document
@@ -390,15 +433,31 @@ class GraphBuilder:
         if self.document_loader is not None:
             unprocessed = await self.document_loader.get_unprocessed(org_id)
             for doc in unprocessed:
+                # Incremental processing check
+                if getattr(doc, "last_kg_processed_at", None) and doc.source_updated_at:
+                    if doc.source_updated_at <= doc.last_kg_processed_at:
+                        logger.info("Skipping document %s: already processed for KG (incremental).", doc.id)
+                        continue
+
                 try:
-                    stats = await self.build_from_document(doc.id, org_id)
-                    consolidated["documents_processed"] += 1
-                    consolidated["entities_created"] += stats["entities_created"]
-                    consolidated["entities_merged"] += stats["entities_merged"]
-                    consolidated["entities_aliased"] += stats.get("entities_aliased", 0)
-                    consolidated["relationships_created"] += stats["relationships_created"]
-                    if stats.get("errors"):
-                        consolidated["errors"].extend(stats["errors"])
+                    if use_celery:
+                        from app.worker.tasks.kg_tasks import process_document_kg
+                        process_document_kg.delay(str(doc.id), str(org_id))
+                        consolidated["documents_processed"] += 1
+                    else:
+                        stats = await self.build_from_document(doc.id, org_id)
+                        consolidated["documents_processed"] += 1
+                        consolidated["entities_created"] += stats["entities_created"]
+                        consolidated["entities_merged"] += stats["entities_merged"]
+                        consolidated["entities_aliased"] += stats.get("entities_aliased", 0)
+                        consolidated["relationships_created"] += stats["relationships_created"]
+                        if stats.get("errors"):
+                            consolidated["errors"].extend(stats["errors"])
+
+                        # Update last_kg_processed_at
+                        doc.last_kg_processed_at = datetime.now(UTC)
+                        self.db.add(doc)
+                        await self.db.flush()
                 except Exception as exc:
                     logger.error("Nightly consolidation failed for doc %s: %s", doc.id, exc)
                     consolidated["errors"].append(
@@ -577,6 +636,68 @@ class GraphBuilder:
         if isinstance(raw_id, UUID):
             return raw_id
         return None
+
+    async def _synthesize_entity_description(
+        self,
+        entity_id: UUID,
+        org_id: UUID,
+        llm: LLMProtocol,
+    ) -> None:
+        """Fetch all source quotes from relationships for this entity and synthesize a description."""
+        from sqlalchemy import select
+        from app.db.models.relationship import GraphRelationship
+        from app.db.models.entity import GraphEntity
+        import json
+
+        entity = await self.db.get(GraphEntity, entity_id)
+        if not entity:
+            return
+
+        stmt = select(GraphRelationship).where(
+            GraphRelationship.organization_id == org_id,
+            (GraphRelationship.source_entity_id == entity_id) | (GraphRelationship.target_entity_id == entity_id),
+            GraphRelationship.is_current == True
+        )
+        res = await self.db.execute(stmt)
+        rels = res.scalars().all()
+
+        quotes = []
+        for rel in rels:
+            try:
+                props = rel.properties
+                if isinstance(props, str):
+                    props = json.loads(props)
+                quote = props.get("source_quote")
+                if quote:
+                    quotes.append(quote)
+            except Exception:
+                pass
+
+        if not quotes:
+            return
+
+        prompt = (
+            f"Write a comprehensive, professional description for the entity named '{entity.name}' "
+            f"({entity.entity_type}) based on the following context quotes extracted from source documents:\n\n"
+            + "\n".join(f"- {q}" for q in set(quotes)) + "\n\n"
+            "Keep the description factual, concise, and focused on the entity's role/meaning in the organization. "
+            "Write only the description text without any prefixes or wrappers."
+        )
+
+        try:
+            description = await llm.invoke(prompt)
+            if description and len(description.strip()) > 5:
+                entity.description = description.strip()
+                self.db.add(entity)
+                await self.db.flush()
+                logger.info(
+                    "Synthesized description for entity %s (%s): %s",
+                    entity.name,
+                    entity_id,
+                    entity.description[:50]
+                )
+        except Exception as e:
+            logger.warning("Failed to synthesize description for entity %s: %s", entity.name, e)
 
 
 # ---------------------------------------------------------------------------
