@@ -146,6 +146,7 @@ async def version_entity(
     *,
     description: str | None = None,
     properties: dict[str, Any] | None = None,
+    source_document_ids: list[str] | None = None,
     extraction_confidence: float | None = None,
 ) -> GraphEntity:
     """SCD Type 2 versioning: close current version, insert new version."""
@@ -158,6 +159,13 @@ async def version_entity(
     current.is_current = False
     current.valid_until = datetime.now(UTC)
     db.add(current)
+
+    # Merge source document IDs
+    current_docs = _deserialize_json(current.source_document_ids) or []
+    if source_document_ids:
+        merged_docs = list(set(current_docs + source_document_ids))
+    else:
+        merged_docs = current_docs
 
     # Insert new version
     new_entity = GraphEntity(
@@ -172,7 +180,7 @@ async def version_entity(
                 **(properties or {}),
             }
         ),
-        source_document_ids=current.source_document_ids,
+        source_document_ids=_serialize_json(merged_docs),
         extraction_confidence=extraction_confidence
         if extraction_confidence is not None
         else current.extraction_confidence,

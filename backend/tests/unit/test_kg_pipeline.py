@@ -273,3 +273,115 @@ async def test_querier_search_by_query_type_filter():
     assert isinstance(results, list)
     # Verify execute was called with some statement
     mock_db.execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_builder_triggers_scd2_on_description_change():
+    """GraphBuilder should trigger SCD-2 version update if the merged entity has a new description."""
+    from app.services.knowledge_graph.builder import GraphBuilder
+    from app.services.knowledge_graph.extractor import EntityExtractor, ExtractedEntity
+    from app.services.knowledge_graph.resolver import EntityResolver, ResolutionResult
+    from app.db.models.entity import GraphEntity
+
+    mock_extractor = MagicMock(spec=EntityExtractor)
+    mock_resolver = MagicMock(spec=EntityResolver)
+    mock_repo = AsyncMock()
+    mock_db = AsyncMock()
+    
+    canonical_id = uuid4()
+    mock_canonical = MagicMock(spec=GraphEntity)
+    mock_canonical.id = canonical_id
+    mock_canonical.name = "Alice"
+    mock_canonical.normalized_name = "alice"
+    mock_canonical.description = "Old Description"
+    mock_canonical.properties = "{}"
+    mock_canonical.extraction_confidence = 0.5
+
+    mock_db.get = AsyncMock(return_value=mock_canonical)
+
+    builder = GraphBuilder(
+        extractor=mock_extractor,
+        resolver=mock_resolver,
+        entity_repo=mock_repo,
+        db_session=mock_db,
+    )
+
+    entity = ExtractedEntity(
+        name="Alice",
+        entity_type="person",
+        description="New Description",  # Changed!
+        properties={},
+        source_quotes=[],
+        confidence=0.8,
+    )
+
+    resolution = ResolutionResult(action="merge", canonical_id=canonical_id)
+    mock_resolver.resolve = AsyncMock(return_value=resolution)
+
+    await builder._resolve_and_store(entity, uuid4(), "doc-123")
+
+    mock_repo.version_entity.assert_called_once_with(
+        mock_db,
+        canonical_id,
+        description="New Description",
+        properties={},
+        source_document_ids=["doc-123"],
+        extraction_confidence=0.8,
+    )
+    mock_repo.update_entity.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_builder_triggers_scd2_on_properties_change():
+    """GraphBuilder should trigger SCD-2 version update if properties changed."""
+    from app.services.knowledge_graph.builder import GraphBuilder
+    from app.services.knowledge_graph.extractor import EntityExtractor, ExtractedEntity
+    from app.services.knowledge_graph.resolver import EntityResolver, ResolutionResult
+    from app.db.models.entity import GraphEntity
+
+    mock_extractor = MagicMock(spec=EntityExtractor)
+    mock_resolver = MagicMock(spec=EntityResolver)
+    mock_repo = AsyncMock()
+    mock_db = AsyncMock()
+    
+    canonical_id = uuid4()
+    mock_canonical = MagicMock(spec=GraphEntity)
+    mock_canonical.id = canonical_id
+    mock_canonical.name = "Alice"
+    mock_canonical.normalized_name = "alice"
+    mock_canonical.description = "Same Description"
+    mock_canonical.properties = '{"age": 30}'
+    mock_canonical.extraction_confidence = 0.5
+
+    mock_db.get = AsyncMock(return_value=mock_canonical)
+
+    builder = GraphBuilder(
+        extractor=mock_extractor,
+        resolver=mock_resolver,
+        entity_repo=mock_repo,
+        db_session=mock_db,
+    )
+
+    entity = ExtractedEntity(
+        name="Alice",
+        entity_type="person",
+        description="Same Description",
+        properties={"age": 31},  # Changed!
+        source_quotes=[],
+        confidence=0.8,
+    )
+
+    resolution = ResolutionResult(action="merge", canonical_id=canonical_id)
+    mock_resolver.resolve = AsyncMock(return_value=resolution)
+
+    await builder._resolve_and_store(entity, uuid4(), "doc-123")
+
+    mock_repo.version_entity.assert_called_once_with(
+        mock_db,
+        canonical_id,
+        description="Same Description",
+        properties={"age": 31},
+        source_document_ids=["doc-123"],
+        extraction_confidence=0.8,
+    )
+    mock_repo.update_entity.assert_not_called()

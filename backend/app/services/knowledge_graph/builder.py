@@ -64,6 +64,17 @@ class EntityRepoProtocol(Protocol):
         extraction_confidence: float | None = None,
     ) -> object: ...
 
+    async def version_entity(
+        self,
+        db: AsyncSession,
+        entity_id: UUID,
+        *,
+        description: str | None = None,
+        properties: dict[str, Any] | None = None,
+        source_document_ids: list[str] | None = None,
+        extraction_confidence: float | None = None,
+    ) -> object: ...
+
     async def create_relationship(
         self,
         db: AsyncSession,
@@ -418,6 +429,7 @@ class GraphBuilder:
 
         Returns consolidated stats across all documents processed.
         """
+        import asyncio
         start = datetime.now(UTC)
         consolidated: dict[str, Any] = {
             "org_id": str(org_id),
@@ -432,41 +444,194 @@ class GraphBuilder:
 
         if self.document_loader is not None:
             unprocessed = await self.document_loader.get_unprocessed(org_id)
+            
+            # Filter docs to process
+            docs_to_process = []
             for doc in unprocessed:
-                # Incremental processing check
                 if getattr(doc, "last_kg_processed_at", None) and doc.source_updated_at:
                     if doc.source_updated_at <= doc.last_kg_processed_at:
                         logger.info("Skipping document %s: already processed for KG (incremental).", doc.id)
                         continue
+                docs_to_process.append(doc)
 
-                try:
-                    if use_celery:
-                        from app.worker.tasks.kg_tasks import process_document_kg
-                        process_document_kg.delay(str(doc.id), str(org_id))
+            if use_celery:
+                from app.worker.tasks.kg_tasks import process_document_kg
+                for doc in docs_to_process:
+                    process_document_kg.delay(str(doc.id), str(org_id))
+                    consolidated["documents_processed"] += 1
+            else:
+                # 1. Load document content sequentially to avoid concurrent DB access on same session
+                doc_contents = []
+                for doc in docs_to_process:
+                    try:
+                        content = doc.content
+                        if not content:
+                            content = await self._load_document_content(doc.id)
+                        doc_contents.append((doc, content))
+                    except Exception as exc:
+                        consolidated["errors"].append({
+                            "document_id": str(doc.id),
+                            "error": f"Failed to load content: {exc}",
+                            "error_type": type(exc).__name__
+                        })
+
+                # 2. Run LLM extraction in parallel using asyncio.gather (no DB access here)
+                semaphore = asyncio.Semaphore(3)
+                
+                async def extract_parallel_llm(doc, content):
+                    async with semaphore:
+                        try:
+                            chunks = self.extractor.chunker.chunk(content)
+                            all_entities = []
+                            all_relationships = []
+                            errors = []
+                            
+                            # Use parallel batch extraction if available on extractor
+                            if hasattr(self.extractor, "extract_parallel") and (self.llm or getattr(self, "llm", None)):
+                                results = await self.extractor.extract_parallel(chunks, self.llm)
+                                for res in results:
+                                    if isinstance(res, Exception):
+                                        errors.append({"error": str(res)})
+                                    else:
+                                        all_entities.extend(res.entities)
+                                        all_relationships.extend(res.relationships)
+                            else:
+                                active_llm = self.llm
+                                if active_llm:
+                                    for batch_num, i in enumerate(range(0, len(chunks), self._batch_size), start=1):
+                                        batch = chunks[i : i + self._batch_size]
+                                        res = await self.extractor.extract_with_retry(batch, active_llm)
+                                        all_entities.extend(res.entities)
+                                        all_relationships.extend(res.relationships)
+                            return doc, all_entities, all_relationships, errors, None
+                        except Exception as exc:
+                            return doc, [], [], [], exc
+
+                extraction_tasks = [extract_parallel_llm(doc, content) for doc, content in doc_contents]
+                extraction_results = await asyncio.gather(*extraction_tasks)
+
+                # 3. Resolve and write to database sequentially to avoid concurrency issues on the DB session
+                for doc, entities, relationships, extract_errors, exc in extraction_results:
+                    if exc:
+                        logger.error("Nightly consolidation LLM extraction failed for doc %s: %s", doc.id, exc)
+                        consolidated["errors"].append({
+                            "document_id": str(doc.id),
+                            "error": str(exc),
+                            "error_type": type(exc).__name__
+                        })
+                        continue
+
+                    if extract_errors:
+                        consolidated["errors"].extend(extract_errors)
+
+                    try:
+                        stats_created = 0
+                        stats_merged = 0
+                        stats_aliased = 0
+                        name_to_id = {}
+                        newly_created_entity_ids = []
+                        doc_id_str = str(doc.id)
+
+                        for entity in entities:
+                            ent_name = entity.name
+                            try:
+                                resolution = await self._resolve_and_store(entity, org_id, doc_id_str)
+                                if resolution.action == "create_new":
+                                    stats_created += 1
+                                    resolved_id = await self._get_entity_id_for_name(ent_name, org_id)
+                                    if resolved_id and not entity.description:
+                                        newly_created_entity_ids.append(resolved_id)
+                                elif resolution.action == "merge":
+                                    stats_merged += 1
+                                elif resolution.action == "alias":
+                                    stats_aliased += 1
+
+                                resolved_id = await self._get_entity_id_for_name(ent_name, org_id)
+                                if resolved_id is not None:
+                                    name_to_id[ent_name] = resolved_id
+                            except Exception as e:
+                                consolidated["errors"].append({
+                                    "document_id": str(doc.id),
+                                    "entity_name": ent_name,
+                                    "error": f"Resolution failed: {e}",
+                                    "error_type": type(e).__name__
+                                })
+
+                        # Create relationships
+                        from app.db.models.relationship import GraphRelationship
+                        from sqlalchemy import select
+                        stats_relationships = 0
+
+                        for rel in relationships:
+                            source_id = name_to_id.get(rel.source_entity_name)
+                            target_id = name_to_id.get(rel.target_entity_name)
+                            if source_id is None or target_id is None:
+                                continue
+                            try:
+                                stmt = select(GraphRelationship).where(
+                                    GraphRelationship.organization_id == org_id,
+                                    GraphRelationship.source_entity_id == source_id,
+                                    GraphRelationship.target_entity_id == target_id,
+                                    GraphRelationship.relationship_type == rel.relationship_type,
+                                    GraphRelationship.is_current == True
+                                )
+                                res = await self.db.execute(stmt)
+                                existing_rel = res.scalar_one_or_none()
+
+                                if existing_rel:
+                                    await self.entity_repo.update_relationship(
+                                        self.db,
+                                        existing_rel,
+                                        source_document_ids=[doc_id_str],
+                                    )
+                                else:
+                                    await self.entity_repo.create_relationship(
+                                        self.db,
+                                        organization_id=org_id,
+                                        source_entity_id=source_id,
+                                        target_entity_id=target_id,
+                                        relationship_type=rel.relationship_type,
+                                        description=rel.description,
+                                        properties={"source_quote": rel.source_quote},
+                                        source_document_ids=[doc_id_str],
+                                        extraction_confidence=rel.confidence,
+                                    )
+                                stats_relationships += 1
+                            except Exception as e:
+                                consolidated["errors"].append({
+                                    "document_id": str(doc.id),
+                                    "source": rel.source_entity_name,
+                                    "target": rel.target_entity_name,
+                                    "error": f"Relationship failed: {e}",
+                                    "error_type": type(e).__name__
+                                })
+
+                        # Description synthesis
+                        if newly_created_entity_ids and self.llm:
+                            for ent_id in newly_created_entity_ids:
+                                try:
+                                    await self._synthesize_entity_description(ent_id, org_id, self.llm)
+                                except Exception as e:
+                                    logger.warning("Failed description synthesis for entity %s: %s", ent_id, e)
+
                         consolidated["documents_processed"] += 1
-                    else:
-                        stats = await self.build_from_document(doc.id, org_id)
-                        consolidated["documents_processed"] += 1
-                        consolidated["entities_created"] += stats["entities_created"]
-                        consolidated["entities_merged"] += stats["entities_merged"]
-                        consolidated["entities_aliased"] += stats.get("entities_aliased", 0)
-                        consolidated["relationships_created"] += stats["relationships_created"]
-                        if stats.get("errors"):
-                            consolidated["errors"].extend(stats["errors"])
+                        consolidated["entities_created"] += stats_created
+                        consolidated["entities_merged"] += stats_merged
+                        consolidated["entities_aliased"] += stats_aliased
+                        consolidated["relationships_created"] += stats_relationships
 
                         # Update last_kg_processed_at
                         doc.last_kg_processed_at = datetime.now(UTC)
                         self.db.add(doc)
                         await self.db.flush()
-                except Exception as exc:
-                    logger.error("Nightly consolidation failed for doc %s: %s", doc.id, exc)
-                    consolidated["errors"].append(
-                        {
+
+                    except Exception as exc:
+                        logger.error("Nightly consolidation DB storage failed for doc %s: %s", doc.id, exc)
+                        consolidated["errors"].append({
                             "document_id": str(doc.id),
-                            "error": str(exc),
-                            "error_type": type(exc).__name__,
-                        }
-                    )
+                            "error": f"Storage failed: {exc}",
+                            "error_type": type(exc).__name__
+                        })
 
         elapsed = (datetime.now(UTC) - start).total_seconds()
         consolidated["elapsed_seconds"] = round(elapsed, 3)
@@ -580,15 +745,55 @@ class GraphBuilder:
                 raise ValueError(
                     f"Canonical entity {resolution.canonical_id} not found for merge of {entity.name!r}"
                 )
-            await self.entity_repo.update_entity(
-                self.db,
-                canonical,
-                source_document_ids=[doc_id_str],
-                extraction_confidence=max(
-                    entity.confidence,
-                    canonical.extraction_confidence or 0.0,
-                ),
-            )
+
+            # Check if SCD-2 versioning should be triggered (description or properties updated)
+            import json
+            desc_changed = False
+            if entity.description and entity.description != canonical.description:
+                desc_changed = True
+
+            props_changed = False
+            try:
+                canonical_props = canonical.properties
+                if isinstance(canonical_props, str):
+                    canonical_props = json.loads(canonical_props)
+                else:
+                    canonical_props = canonical_props or {}
+            except Exception:
+                canonical_props = {}
+
+            for k, v in entity.properties.items():
+                if canonical_props.get(k) != v:
+                    props_changed = True
+                    break
+
+            if desc_changed or props_changed:
+                logger.info(
+                    "Triggering SCD-2 version update for entity %s (%s) due to content change",
+                    canonical.name,
+                    canonical.id,
+                )
+                await self.entity_repo.version_entity(
+                    self.db,
+                    canonical.id,
+                    description=entity.description or canonical.description,
+                    properties=entity.properties,
+                    source_document_ids=[doc_id_str],
+                    extraction_confidence=max(
+                        entity.confidence,
+                        canonical.extraction_confidence or 0.0,
+                    ),
+                )
+            else:
+                await self.entity_repo.update_entity(
+                    self.db,
+                    canonical,
+                    source_document_ids=[doc_id_str],
+                    extraction_confidence=max(
+                        entity.confidence,
+                        canonical.extraction_confidence or 0.0,
+                    ),
+                )
             # Also register the extracted name as an alias when it differs
             # from the canonical name (case-insensitive comparison).
             if canonical.normalized_name != normalized:
