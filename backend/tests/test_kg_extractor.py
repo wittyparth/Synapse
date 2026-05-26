@@ -247,3 +247,47 @@ class TestEntityExtractor:
 
         with pytest.raises((ValidationError, ValueError)):
             await extractor.extract_with_retry(["test"], mock_llm, max_retries=0)
+
+    @pytest.mark.asyncio
+    async def test_extract_parallel_with_progress_callback(self) -> None:
+        extractor = EntityExtractor()
+        mock_llm = AsyncMock()
+        mock_choice = MagicMock()
+        mock_choice.message.content = '{"entities": [], "relationships": []}'
+        mock_response = MagicMock()
+        mock_response.choices = [mock_choice]
+        mock_llm.chat.completions.create = AsyncMock(return_value=mock_response)
+
+        progress_calls = []
+        def on_progress(idx: int, total: int, result) -> None:
+            progress_calls.append((idx, total, result))
+
+        result = await extractor.extract_parallel(
+            ["chunk1", "chunk2"],
+            mock_llm,
+            on_progress=on_progress
+        )
+        assert len(progress_calls) == 2
+        assert progress_calls[0][0] == 0
+        assert progress_calls[0][1] == 2
+        assert isinstance(progress_calls[0][2], ExtractionResult)
+
+    @pytest.mark.asyncio
+    async def test_extract_parallel_stream(self) -> None:
+        extractor = EntityExtractor()
+        mock_llm = AsyncMock()
+        mock_choice = MagicMock()
+        mock_choice.message.content = '{"entities": [], "relationships": []}'
+        mock_response = MagicMock()
+        mock_response.choices = [mock_choice]
+        mock_llm.chat.completions.create = AsyncMock(return_value=mock_response)
+
+        stream_results = []
+        async for progress in extractor.extract_parallel_stream(["chunk1", "chunk2"], mock_llm):
+            stream_results.append(progress)
+
+        assert len(stream_results) == 2
+        assert stream_results[0]["chunk_index"] == 0
+        assert stream_results[0]["total_chunks"] == 2
+        assert stream_results[0]["status"] == "success"
+        assert isinstance(stream_results[0]["result"], ExtractionResult)

@@ -17,6 +17,7 @@ See: docs/features/02-knowledge-graph.md Part 2
 from __future__ import annotations
 
 import asyncio
+import collections.abc
 import logging
 from typing import Any, Literal
 
@@ -422,6 +423,7 @@ RULES:
         *,
         max_concurrent: int = 3,
         model: str | None = None,
+        on_progress: Any | None = None,
     ) -> ExtractionResult:
         """Extract entities from many chunks concurrently with bounded concurrency.
 
@@ -441,6 +443,8 @@ RULES:
                 Defaults to 3. Increase for higher throughput at the cost of
                 API rate-limit risk.
             model: Override the default model name.
+            on_progress: Optional callback (sync or async) called when each chunk
+                completes: ``on_progress(chunk_idx, total_chunks, result_or_exception)``.
 
         Returns:
             Merged ``ExtractionResult`` aggregating all successful per-chunk
@@ -460,6 +464,11 @@ RULES:
                         len(result.entities),
                         len(result.relationships),
                     )
+                    if on_progress:
+                        if asyncio.iscoroutinefunction(on_progress):
+                            await on_progress(chunk_idx, len(chunks), result)
+                        else:
+                            on_progress(chunk_idx, len(chunks), result)
                     return result
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
@@ -468,6 +477,11 @@ RULES:
                         exc,
                         type(exc).__name__,
                     )
+                    if on_progress:
+                        if asyncio.iscoroutinefunction(on_progress):
+                            await on_progress(chunk_idx, len(chunks), exc)
+                        else:
+                            on_progress(chunk_idx, len(chunks), exc)
                     return exc
 
         raw_results = await asyncio.gather(
@@ -512,3 +526,53 @@ RULES:
             len(chunks),
         )
         return ExtractionResult(entities=merged_entities, relationships=merged_relationships)
+
+    async def extract_parallel_stream(
+        self,
+        chunks: list[str],
+        llm: Any,
+        *,
+        max_concurrent: int = 3,
+        model: str | None = None,
+    ) -> collections.abc.AsyncIterator[dict[str, Any]]:
+        """Extract from chunks in parallel, yielding progress events as they complete.
+
+        Yields:
+            Dict containing keys:
+                - chunk_index: index of the chunk
+                - total_chunks: total number of chunks
+                - status: "success" or "failed"
+                - result: ExtractionResult if success, or the Exception if failed
+        """
+        semaphore = asyncio.Semaphore(max_concurrent)
+        queue = asyncio.Queue()
+
+        async def _extract_one(chunk: str, chunk_idx: int) -> None:
+            async with semaphore:
+                try:
+                    result = await self.extract_with_retry([chunk], llm, model=model)
+                    await queue.put({
+                        "chunk_index": chunk_idx,
+                        "total_chunks": len(chunks),
+                        "status": "success",
+                        "result": result,
+                    })
+                except Exception as exc:  # noqa: BLE001
+                    await queue.put({
+                        "chunk_index": chunk_idx,
+                        "total_chunks": len(chunks),
+                        "status": "failed",
+                        "result": exc,
+                    })
+
+        # Start all tasks in background
+        tasks = [
+            asyncio.create_task(_extract_one(chunk, idx))
+            for idx, chunk in enumerate(chunks)
+        ]
+
+        for _ in range(len(chunks)):
+            yield await queue.get()
+
+        # Clean up tasks
+        await asyncio.gather(*tasks, return_exceptions=True)
