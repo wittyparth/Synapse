@@ -598,6 +598,7 @@ class ConflictDetectionAgent:
         embedder: EmbedderProtocol | None = None,
         qdrant_client: Any = None,
         alert_service: ConflictAlertServiceProtocol | None = None,
+        checkpointer: Any = None,
     ) -> None:
         self._llm = llm
         self._conflict_service = conflict_service
@@ -612,6 +613,7 @@ class ConflictDetectionAgent:
         else:
             self._finder = None
 
+        self._checkpointer = checkpointer
         self._graph = self._build_graph()
 
     def _build_graph(self) -> Any:
@@ -723,7 +725,7 @@ class ConflictDetectionAgent:
                             f"{source_b.get('subject', 'unknown')}",
                             description=contradiction.get("explanation", ""),
                             severity=contradiction.get("severity", "medium"),
-                            status="open",
+                            status="pending_approval" if state.get("requires_approval") else "open",
                             source_a_type="document",
                             source_a_id=state["new_document_id"],
                             source_a_excerpt=source_a.get("claim", ""),
@@ -743,6 +745,39 @@ class ConflictDetectionAgent:
                 ],
             }
 
+        async def conflict_routing(state: ConflictAgentState) -> Command:
+            if not state["has_contradictions"]:
+                return Command(goto=END)
+
+            if state["requires_approval"]:
+                decision = interrupt(
+                    {
+                        "type": "conflict_approval",
+                        "conflict_ids": [str(cid) for cid in state["conflict_ids"]],
+                        "contradictions": state["contradictions"],
+                        "severity": state["highest_severity"],
+                        "question": "Approve creating conflict records and sending alerts?",
+                    }
+                )
+                approved = bool(decision)
+                
+                # Update status of conflict records
+                for cid in state["conflict_ids"]:
+                    try:
+                        await cs.update(
+                            cid, 
+                            {"status": "open" if approved else "dismissed"}
+                        )
+                    except Exception as e:
+                        logger.error("Failed to update conflict status: %s", e)
+                
+                return Command(
+                    update={"approval_decision": "approved" if approved else "denied"},
+                    goto="send_alerts" if approved else END,
+                )
+
+            return Command(goto="send_alerts")
+
         async def send_alerts(state: ConflictAgentState) -> dict:
             if not state["conflict_ids"]:
                 return {"alert_sent": False}
@@ -760,7 +795,7 @@ class ConflictDetectionAgent:
         graph.add_node("find_similar_claims", find_similar_claims)
         graph.add_node("detect_contradictions", detect_contradictions)
         graph.add_node("score_severity", score_severity)
-        graph.add_node("conflict_routing", node_conflict_routing)
+        graph.add_node("conflict_routing", conflict_routing)
         graph.add_node("create_conflict_records", create_conflict_records)
         graph.add_node("send_alerts", send_alerts)
 
@@ -779,18 +814,21 @@ class ConflictDetectionAgent:
         )
         graph.add_conditional_edges(
             "score_severity",
-            lambda s: "conflict_routing",
+            lambda s: "create_conflict_records",
         )
         graph.add_conditional_edges(
             "create_conflict_records",
-            lambda s: "send_alerts",
+            lambda s: "conflict_routing",
         )
         graph.add_conditional_edges(
             "send_alerts",
             lambda s: END,
         )
 
-        return graph.compile()
+        if self._checkpointer is not None:
+            return graph.compile(checkpointer=self._checkpointer)
+        from langgraph.checkpoint.memory import MemorySaver
+        return graph.compile(checkpointer=MemorySaver())
 
     async def run(
         self,
@@ -824,13 +862,15 @@ class ConflictDetectionAgent:
             "alert_sent": False,
         }
 
+        config = {"configurable": {"thread_id": str(document_id)}}
+
         with logfire.span(
             "ConflictDetectionAgent.run",
             document_id=str(document_id),
             content_length=len(content),
             organization_id=str(organization_id),
         ):
-            result = await self._graph.ainvoke(initial)
+            result = await self._graph.ainvoke(initial, config=config)
         return result
 
     @property

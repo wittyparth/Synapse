@@ -372,16 +372,16 @@ def get_agent(
     model_name: str | None = None,
     temperature: float | None = None,
     system_prompt: str | None = None,
-) -> LangGraphAssistant:
-    """Factory function to create a LangGraphAssistant.
+) -> Any:
+    """Factory function to create a MasterAgent with supervisor routing.
 
     Returns:
-        Configured LangGraphAssistant instance.
+        Configured MasterAgent instance.
     """
-    return LangGraphAssistant(
+    from app.agents.graph import MasterAgent
+    return MasterAgent(
         model_name=model_name,
         temperature=temperature,
-        system_prompt=system_prompt,
     )
 
 
