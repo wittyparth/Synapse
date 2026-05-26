@@ -147,11 +147,47 @@ class Settings(BaseSettings):
     S3_BUCKET: str = "synapse"
     S3_REGION: str = "us-east-1"
 
-    # === AI Agent (langgraph, openai) ===
-    OPENAI_API_KEY: str = ""
-    AI_MODEL: str = "gpt-5-mini"
+    # === Connector OAuth Credentials ===
+    # Configure OAuth apps at each provider's developer portal to get client_id/secret
+
+    # Notion: https://developers.notion.com/docs/authorization
+    NOTION_CLIENT_ID: str = ""
+    NOTION_CLIENT_SECRET: str = ""
+
+    # Slack: https://api.slack.com/apps
+    SLACK_CLIENT_ID: str = ""
+    SLACK_CLIENT_SECRET: str = ""
+
+    # GitHub: https://github.com/settings/developers
+    GITHUB_CLIENT_ID: str = ""
+    GITHUB_CLIENT_SECRET: str = ""
+
+    # Google Drive: https://console.cloud.google.com/apis/credentials
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+
+    # Confluence/Atlassian: https://developer.atlassian.com/console/myapps/
+    CONFLUENCE_CLIENT_ID: str = ""
+    CONFLUENCE_CLIENT_SECRET: str = ""
+
+    # Jira/Atlassian: https://developer.atlassian.com/console/myapps/
+    JIRA_CLIENT_ID: str = ""
+    JIRA_CLIENT_SECRET: str = ""
+
+    # === AI / LLM Provider ===
+    LLM_PROVIDER: str = "openai"  # openai, groq, gemini, openrouter
+    AI_MODEL: str = "gpt-4.1-mini"  # Provider-specific — see AI_AVAILABLE_MODELS
     AI_TEMPERATURE: float = 0.7
+    AI_FRAMEWORK: str = "langgraph"
+
+    # Provider-specific API keys (only the one matching LLM_PROVIDER needs to be set)
+    OPENAI_API_KEY: str = ""
+    GROQ_API_KEY: str = ""
+    GEMINI_API_KEY: str = ""
+    OPENROUTER_API_KEY: str = ""
+
     AI_AVAILABLE_MODELS: list[str] = [
+        # OpenAI
         "gpt-5.4",
         "gpt-5.4-mini",
         "gpt-5.4-nano",
@@ -168,9 +204,19 @@ class Settings(BaseSettings):
         "gpt-4.1-nano",
         "gpt-4o",
         "gpt-4o-mini",
+        # Groq (free, fast inference)
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+        "mixtral-8x7b-32768",
+        "deepseek-r1-distill-llama-70b",
+        # Google Gemini (free tier)
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemini-1.5-flash",
+        # OpenRouter (any model ID)
+        "openai/gpt-4o-mini",
+        "mistralai/mistral-7b-instruct:free",
     ]
-    AI_FRAMEWORK: str = "langgraph"
-    LLM_PROVIDER: str = "openai"
 
     # === LangSmith Observability ===
     LANGCHAIN_TRACING_V2: bool = True
@@ -185,7 +231,8 @@ class Settings(BaseSettings):
     QDRANT_API_KEY: str = ""
 
     # Embeddings
-    EMBEDDING_MODEL: str = "text-embedding-3-small"
+    EMBEDDING_PROVIDER: str = "gemini"  # openai, gemini, or ollama
+    EMBEDDING_MODEL: str = "text-embedding-004"
 
     # Chunking
     RAG_CHUNK_SIZE: int = 512
@@ -199,7 +246,11 @@ class Settings(BaseSettings):
     RAG_ENABLE_OCR: bool = False  # OCR fallback for scanned PDFs (requires tesseract)
 
     # Reranker
+    RERANKER_PROVIDER: str = "cross-encoder"  # cohere or cross-encoder
+    RERANKER_MODEL: str = "BAAI/bge-reranker-v2-m3"
     COHERE_API_KEY: str = ""
+    # HuggingFace token (optional, for unthrottled model downloads)
+    HF_TOKEN: str = ""
 
     # Document Parser
 
@@ -228,7 +279,13 @@ class Settings(BaseSettings):
     @property
     def rag(self) -> "RAGSettings":
         """Build RAG-specific settings."""
-        from app.rag.config import RAGSettings, DocumentParser, PdfParser, EmbeddingsConfig
+        from app.rag.config import (
+            RAGSettings,
+            DocumentParser,
+            PdfParser,
+            EmbeddingsConfig,
+            RerankerConfig,
+        )
 
         pdf_parser = PdfParser()
 
@@ -239,7 +296,14 @@ class Settings(BaseSettings):
             chunking_strategy=self.RAG_CHUNKING_STRATEGY,
             enable_hybrid_search=self.RAG_HYBRID_SEARCH,
             enable_ocr=self.RAG_ENABLE_OCR,
-            embeddings_config=EmbeddingsConfig(model=self.EMBEDDING_MODEL),
+            embeddings_config=EmbeddingsConfig(
+                provider=self.EMBEDDING_PROVIDER,
+                model=self.EMBEDDING_MODEL,
+            ),
+            reranker_config=RerankerConfig(
+                provider=self.RERANKER_PROVIDER,
+                model=self.RERANKER_MODEL,
+            ),
             document_parser=DocumentParser(),
             pdf_parser=pdf_parser,
         )
