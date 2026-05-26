@@ -199,15 +199,16 @@ class GraphQuerier:
         entity_types: list[str] | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
-        """Search entities by query string with two-stage hybrid retrieval.
+        """Search entities by query string with a true hybrid retrieval (Keyword + Vector) fused via RRF.
 
-        Stage 1: PostgreSQL ILIKE match (fast, exact substring).
-        Stage 2: If no ILIKE results, falls back to Qdrant vector similarity search.
-        entity_types filter is applied in the DB WHERE clause for efficiency.
+        - Keyword Search: PostgreSQL ILIKE match.
+        - Vector Search: Qdrant vector similarity search.
+        - Fusion: Reciprocal Rank Fusion (RRF) combining the results.
         """
         from sqlalchemy import select
         from app.db.models.entity import GraphEntity
 
+        # 1. Run Keyword Search
         conditions = [
             GraphEntity.organization_id == org_id,
             GraphEntity.is_current.is_(True),
@@ -217,39 +218,70 @@ class GraphQuerier:
         if entity_types:
             conditions.append(GraphEntity.entity_type.in_(entity_types))
 
-        stmt = select(GraphEntity).where(*conditions).order_by(GraphEntity.name.asc()).limit(limit)
+        stmt = select(GraphEntity).where(*conditions).order_by(GraphEntity.name.asc()).limit(limit * 2)
         res = await self.db.execute(stmt)
-        entities = list(res.scalars().all())
+        keyword_entities = list(res.scalars().all())
 
-        if not entities and self.qdrant_client and self.embedder and query:
+        # 2. Run Vector Search (if client/embedder are available)
+        vector_entities: list[GraphEntity] = []
+        if self.qdrant_client and self.embedder and query:
             try:
-                query_vector = self.embedder.embed_query(query.strip())
-                collection_name = f"org_{org_id}_entities"
-                results = await self.qdrant_client.search(
-                    collection_name=collection_name,
-                    query_vector=query_vector,
-                    limit=limit,
-                )
-                ent_ids = []
-                for hit in results:
-                    ent_id_str = hit.payload.get("id") or hit.payload.get("entity_id")
-                    if ent_id_str:
-                        ent_ids.append(UUID(ent_id_str))
-                
-                if ent_ids:
-                    stmt = select(GraphEntity).where(
-                        GraphEntity.id.in_(ent_ids),
-                        GraphEntity.organization_id == org_id,
-                        GraphEntity.is_current.is_(True)
+                # Handle embedder interface variations
+                if hasattr(self.embedder, "embed_query"):
+                    query_vector = await self.embedder.embed_query(query.strip())
+                elif hasattr(self.embedder, "embed"):
+                    query_vector = await self.embedder.embed(query.strip())
+                else:
+                    query_vector = None
+
+                if query_vector is not None:
+                    collection_name = f"org_{org_id}_entities"
+                    results = await self.qdrant_client.search(
+                        collection_name=collection_name,
+                        query_vector=query_vector,
+                        limit=limit * 2,
                     )
-                    if entity_types:
-                        stmt = stmt.where(GraphEntity.entity_type.in_(entity_types))
-                    res = await self.db.execute(stmt)
-                    entities = list(res.scalars().all())
+                    ent_ids = []
+                    for hit in results:
+                        ent_id_str = hit.payload.get("id") or hit.payload.get("entity_id")
+                        if ent_id_str:
+                            ent_ids.append(UUID(ent_id_str))
+
+                    if ent_ids:
+                        stmt = select(GraphEntity).where(
+                            GraphEntity.id.in_(ent_ids),
+                            GraphEntity.organization_id == org_id,
+                            GraphEntity.is_current.is_(True)
+                        )
+                        if entity_types:
+                            stmt = stmt.where(GraphEntity.entity_type.in_(entity_types))
+                        res = await self.db.execute(stmt)
+                        # Order them according to the rank in ent_ids
+                        fetched = {e.id: e for e in res.scalars().all()}
+                        vector_entities = [fetched[eid] for eid in ent_ids if eid in fetched]
             except Exception as e:
                 logger.warning("Qdrant vector search failed in search_by_query: %s", e)
 
-        return [_entity_to_dict(e) for e in entities]
+        # 3. Reciprocal Rank Fusion (RRF)
+        # RRF Score = sum( 1 / (60 + rank) )
+        rrf_scores: dict[UUID, float] = {}
+        entities_map: dict[UUID, GraphEntity] = {}
+
+        # Process keyword ranks
+        for rank, ent in enumerate(keyword_entities, start=1):
+            rrf_scores[ent.id] = rrf_scores.get(ent.id, 0.0) + (1.0 / (60.0 + rank))
+            entities_map[ent.id] = ent
+
+        # Process vector ranks
+        for rank, ent in enumerate(vector_entities, start=1):
+            rrf_scores[ent.id] = rrf_scores.get(ent.id, 0.0) + (1.0 / (60.0 + rank))
+            entities_map[ent.id] = ent
+
+        # Sort by descending RRF score
+        sorted_ids = sorted(rrf_scores.keys(), key=lambda eid: rrf_scores[eid], reverse=True)
+        merged_entities = [entities_map[eid] for eid in sorted_ids[:limit]]
+
+        return [_entity_to_dict(e) for e in merged_entities]
 
     # ------------------------------------------------------------------
     # Decision graph

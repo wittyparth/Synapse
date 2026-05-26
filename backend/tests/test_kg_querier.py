@@ -93,3 +93,72 @@ class TestGraphQuerier:
             mock_entity_repo.get_entity_versions = AsyncMock(return_value=[])
             with pytest.raises(NotFoundError):
                 await querier.get_entity_timeline(entity_id, org_id)
+
+    @pytest.mark.asyncio
+    async def test_search_by_query_true_hybrid_rrf(self) -> None:
+        """GraphQuerier.search_by_query runs true hybrid search with RRF scoring."""
+        from app.services.knowledge_graph.querier import GraphQuerier
+        from app.db.models.entity import GraphEntity
+        from unittest.mock import MagicMock
+
+        mock_db = AsyncMock()
+        
+        # Setup mock entity lists
+        ent1 = MagicMock(sa_instance_state=None)
+        ent1.id = uuid4()
+        ent1.name = "Alice Johnson"
+        ent1.entity_type = "person"
+        ent1.description = "Engineer"
+        ent1.normalized_name = "alice johnson"
+        ent1.properties = {}
+        ent1.source_document_ids = []
+        ent1.extraction_confidence = 0.9
+        ent1.version = 1
+        ent1.is_current = True
+        ent1.valid_from = None
+        ent1.valid_until = None
+        ent1.created_at = None
+        ent1.updated_at = None
+
+        ent2 = MagicMock(sa_instance_state=None)
+        ent2.id = uuid4()
+        ent2.name = "Bob Smith"
+        ent2.entity_type = "person"
+        ent2.description = "Designer"
+        ent2.normalized_name = "bob smith"
+        ent2.properties = {}
+        ent2.source_document_ids = []
+        ent2.extraction_confidence = 0.8
+        ent2.version = 1
+        ent2.is_current = True
+        ent2.valid_from = None
+        ent2.valid_until = None
+        ent2.created_at = None
+        ent2.updated_at = None
+
+        # Mock execute results
+        mock_res_keyword = MagicMock()
+        mock_res_keyword.scalars.return_value.all.return_value = [ent1]
+        
+        mock_res_vector = MagicMock()
+        mock_res_vector.scalars.return_value.all.return_value = [ent2]
+        
+        mock_db.execute = AsyncMock(side_effect=[mock_res_keyword, mock_res_vector])
+
+        # Mock Qdrant and Embedder
+        mock_qdrant = AsyncMock()
+        mock_hit = MagicMock()
+        mock_hit.payload = {"id": str(ent2.id)}
+        mock_qdrant.search = AsyncMock(return_value=[mock_hit])
+
+        mock_embedder = AsyncMock()
+        mock_embedder.embed_query = AsyncMock(return_value=[0.1, 0.2])
+
+        querier = GraphQuerier(mock_db, qdrant_client=mock_qdrant, embedder=mock_embedder)
+        
+        results = await querier.search_by_query("test", uuid4())
+        
+        assert len(results) == 2
+        names = [r["name"] for r in results]
+        assert "Alice Johnson" in names
+        assert "Bob Smith" in names
