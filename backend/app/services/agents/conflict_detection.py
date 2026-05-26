@@ -504,13 +504,69 @@ class ConflictAlertService:
         severity: str,
         org_id: UUID,
     ) -> None:
-        """Send Slack alert via webhook (stub)."""
-        logger.info(
-            "Would send Slack alert for %d conflicts (severity=%s) to %s",
-            len(conflict_ids),
-            severity,
-            webhook_url[:40],
-        )
+        """Send a real Slack Block Kit alert via webhook."""
+        import httpx
+        from datetime import datetime, UTC
+        from sqlalchemy import select
+
+        blocks = [
+            {
+                "type": "header",
+                "text": {
+                    "type": "plain_text",
+                    "text": "⚠️ Synapse Conflict Detection Alert",
+                    "emoji": True
+                }
+            },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f"*Severity:* `{severity.upper()}`\n*Organization:* `{org_id}`\nWe detected *{len(conflict_ids)}* new knowledge graph conflicts."
+                }
+            },
+            {"type": "divider"}
+        ]
+
+        if self.db is not None:
+            try:
+                from app.db.models.conflict import Conflict
+                stmt = select(Conflict).where(Conflict.id.in_(conflict_ids))
+                res = await self.db.execute(stmt)
+                conflicts = res.scalars().all()
+                for c in conflicts[:5]:
+                    blocks.append({
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": f"*Conflict:* {c.title or 'Unknown'}\n*Description:* {c.description or 'No description'}\n*Excerpt A:* `{c.source_a_excerpt or ''}`\n*Excerpt B:* `{c.source_b_excerpt or ''}`"
+                        }
+                    })
+                    blocks.append({"type": "divider"})
+            except Exception as e:
+                logger.warning("Could not fetch conflict details for Slack alert: %s", e)
+
+        blocks.append({
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": f"Detected at: {datetime.now(UTC).isoformat()}"
+                }
+            ]
+        })
+
+        payload = {"blocks": blocks}
+
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(webhook_url, json=payload, timeout=10.0)
+                if response.status_code != 200:
+                    logger.error("Failed to send Slack alert. Status code: %d, response: %s", response.status_code, response.text)
+                else:
+                    logger.info("Slack alert sent successfully for %d conflicts", len(conflict_ids))
+        except Exception as e:
+            logger.error("HTTP error sending Slack alert: %s", e)
 
 
 # ---------------------------------------------------------------------------
