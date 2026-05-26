@@ -2,10 +2,12 @@
 
 This module provides reranking functionality to improve the relevance of
 search results. It supports both API-based rerankers (Cohere) and local
-models (Cross Encoder).
+cross-encoder models (BGE Reranker via sentence-transformers).
 """
 
+import asyncio
 import logging
+import os
 import time
 from abc import ABC, abstractmethod
 
@@ -173,6 +175,167 @@ class CohereReranker(BaseReranker):
             logger.warning("[RERANKER] cohere package not installed")
 
 
+class CrossEncoderReranker(BaseReranker):
+    """Local cross-encoder reranker using Sentence Transformers.
+
+    Downloads and runs BGE reranker models (e.g. BAAI/bge-reranker-v2-m3)
+    entirely on-device — zero API calls, zero ongoing costs. The model runs
+    on Apple Silicon GPU (MPS) when available, falling back to CPU.
+
+    Model is downloaded once via HuggingFace Hub on first use and cached in
+    ``~/.cache/huggingface/hub/`` (~1.1 GB for ``bge-reranker-v2-m3``).
+    """
+
+    def __init__(
+        self,
+        model_name: str = "BAAI/bge-reranker-v2-m3",
+        device: str | None = None,
+        batch_size: int = 32,
+    ):
+        """Initialize the cross-encoder reranker.
+
+        Args:
+            model_name: HuggingFace model ID for a cross-encoder model.
+            device: Torch device override (``"mps"``, ``"cpu"``). Auto-detected if None.
+            batch_size: Batch size for scoring documents.
+        """
+        self.model_name = model_name
+        self._device_override = device
+        self.batch_size = batch_size
+        self._model = None
+
+    # ------------------------------------------------------------------
+    # Device auto-detection
+    # ------------------------------------------------------------------
+
+    @property
+    def device(self) -> str:
+        """Auto-detect best available device: MPS > CPU."""
+        if self._device_override is not None:
+            return self._device_override
+        import torch
+
+        if torch.backends.mps.is_available():
+            return "mps"
+        return "cpu"
+
+    # ------------------------------------------------------------------
+    # BaseReranker interface
+    # ------------------------------------------------------------------
+
+    @property
+    def name(self) -> str:
+        return f"CrossEncoderReranker({self.model_name})"
+
+    def warmup(self) -> None:
+        """Download (if uncached) and load the cross-encoder model.
+
+        The model is loaded onto the selected device and a tiny forward
+        pass is performed to ensure everything is ready for inference.
+        """
+        logger.info(
+            "[RERANKER] Loading cross-encoder model: %s on '%s'",
+            self.model_name,
+            self.device,
+        )
+        start = time.time()
+
+        # Propagate HF_TOKEN to os.environ so huggingface_hub picks it up
+        from app.core.config import settings as app_settings
+
+        if app_settings.HF_TOKEN and not os.environ.get("HF_TOKEN"):
+            os.environ["HF_TOKEN"] = app_settings.HF_TOKEN
+
+        try:
+            from sentence_transformers import CrossEncoder
+        except ImportError:
+            raise ImportError(
+                "sentence-transformers is required for CrossEncoderReranker. "
+                "Install with: uv add sentence-transformers"
+            ) from None
+
+        self._model = CrossEncoder(
+            self.model_name,
+            device=self.device,
+        )
+
+        # Run a tiny forward pass to confirm the model is ready
+        _ = self._model.predict(
+            [["warmup", "warmup query pass"]],
+            batch_size=1,
+            apply_activation=True,
+            show_progress_bar=False,
+        )
+
+        elapsed = time.time() - start
+        logger.info("[RERANKER] Cross-encoder model loaded in %.3fs", elapsed)
+
+    async def rerank(
+        self,
+        query: str,
+        results: list[SearchResult],
+        top_k: int,
+    ) -> list[SearchResult]:
+        """Rerank results using the local cross-encoder model.
+
+        Scores each (query, document) pair with the cross-encoder, then
+        sorts by descending relevance score.
+
+        Args:
+            query: The search query.
+            results: Initial results from vector search.
+            top_k: Number of top results to return.
+
+        Returns:
+            Reranked results sorted by cross-encoder relevance score.
+        """
+        if not results or self._model is None:
+            return results[:top_k] if results else []
+
+        model = self._model  # local ref for pyright type narrowing
+        pairs = [[query, result.content] for result in results]
+
+        start = time.time()
+
+        def _predict() -> list[float]:
+            scores = model.predict(
+                pairs,
+                batch_size=self.batch_size,
+                apply_activation=True,
+                show_progress_bar=False,
+            )
+            if hasattr(scores, "tolist"):
+                return [float(s) for s in scores.tolist()]
+            return [float(s) for s in scores]
+
+        loop = asyncio.get_running_loop()
+        scores = await loop.run_in_executor(None, _predict)
+
+        elapsed = time.time() - start
+        logger.info(
+            "[RERANKER] Cross-encoder scored %d docs in %.3fs",
+            len(results),
+            elapsed,
+        )
+
+        # Pair scores with results, sort descending by score
+        scored = list(zip(scores, results))
+        scored.sort(key=lambda x: x[0], reverse=True)
+
+        # Build reranked SearchResult list (update score to cross-encoder score)
+        reranked = [
+            SearchResult(
+                content=result.content,
+                score=float(score),
+                metadata=result.metadata,
+                parent_doc_id=result.parent_doc_id,
+            )
+            for score, result in scored[:top_k]
+        ]
+
+        return reranked
+
+
 class RerankService:
     """Service for managing reranking operations.
 
@@ -189,7 +352,13 @@ class RerankService:
         self.settings = settings
         config = settings.reranker_config  # type: ignore[attr-defined]
         self._reranker: BaseReranker | None = None
-        if config.model == "cohere":
+
+        if config.provider == "cross-encoder":
+            self._reranker = CrossEncoderReranker(
+                model_name=config.model,
+            )
+            logger.info("[RERANKER] Using cross-encoder reranker: %s", config.model)
+        elif config.provider == "cohere" or config.model == "cohere":
             from app.core.config import settings as app_settings
 
             self._reranker = CohereReranker(api_key=app_settings.COHERE_API_KEY)
@@ -197,8 +366,10 @@ class RerankService:
 
         if self._reranker is None:
             logger.warning(
-                f"[RERANKER] No reranker configured (model: {config.model}). "
-                "Reranking will be skipped."
+                "[RERANKER] No reranker configured (provider=%s, model=%s). "
+                "Reranking will be skipped.",
+                config.provider,
+                config.model,
             )
 
     @property
