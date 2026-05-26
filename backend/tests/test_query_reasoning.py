@@ -98,7 +98,7 @@ class TestMultiHopRetriever:
         hybrid = AsyncMock(spec=HybridSearchService)
         hybrid.search = AsyncMock(return_value=[])
         retriever = MultiHopRetriever(hybrid_search=hybrid, llm=llm)
-        results = await retriever.retrieve("simple question?", uuid4(), top_k=5)
+        results = await retriever.search("simple question?", uuid4(), top_k=5)
         assert results == []
 
 
@@ -112,11 +112,10 @@ class TestAnswerSynthesizer:
         synth = AnswerSynthesizer(llm=llm)
 
         mock_doc = MagicMock(spec=SearchResult)
-        mock_doc.title = "Deployment Guide"
-        mock_doc.source_type = "document"
+        mock_doc.metadata = {"title": "Deployment Guide", "source_type": "document"}
         mock_doc.content = "We use Kubernetes."
         mock_doc.score = 0.95
-        mock_doc.id = "doc-123"
+        mock_doc.parent_doc_id = "doc-123"
 
         result = await synth.synthesize("How do we deploy?", [mock_doc])
         assert "answer" in result
@@ -144,3 +143,72 @@ class TestAnswerSynthesizer:
         synth = AnswerSynthesizer(llm=llm)
         result = await synth.synthesize("Unknown topic", [])
         assert result["citations"] == []
+
+
+class TestQueryAnalyticsService:
+    """Tests for QueryAnalyticsService."""
+
+    @pytest.mark.asyncio
+    async def test_log_query_success_with_answers(self) -> None:
+        from app.services.query_reasoning import QueryAnalyticsService
+        from unittest.mock import patch, AsyncMock
+
+        db = MagicMock()
+        service = QueryAnalyticsService(db_session=db)
+
+        org_id = uuid4()
+        user_id = uuid4()
+        query = "how to deploy"
+        answer = {"citations": [{"title": "Doc"}]}
+        latency = 120
+
+        with patch("app.repositories.analytics.log_query", new_callable=AsyncMock) as mock_log, \
+             patch("app.repositories.analytics.create_event", new_callable=AsyncMock) as mock_event:
+            await service.log_query(user_id, org_id, query, answer, latency)
+
+            mock_log.assert_called_once_with(
+                db,
+                organization_id=org_id,
+                user_id=user_id,
+                query_text=query,
+                result_count=1,
+                response_time_ms=latency,
+                has_answer=True,
+            )
+            mock_event.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_log_query_knowledge_gap(self) -> None:
+        from app.services.query_reasoning import QueryAnalyticsService
+        from unittest.mock import patch, AsyncMock
+
+        db = MagicMock()
+        service = QueryAnalyticsService(db_session=db)
+
+        org_id = uuid4()
+        user_id = uuid4()
+        query = "what is the meaning of life"
+        answer = {"citations": []}
+        latency = 80
+
+        with patch("app.repositories.analytics.log_query", new_callable=AsyncMock) as mock_log, \
+             patch("app.repositories.analytics.create_event", new_callable=AsyncMock) as mock_event:
+            await service.log_query(user_id, org_id, query, answer, latency)
+
+            mock_log.assert_called_once_with(
+                db,
+                organization_id=org_id,
+                user_id=user_id,
+                query_text=query,
+                result_count=0,
+                response_time_ms=latency,
+                has_answer=False,
+            )
+            mock_event.assert_called_once_with(
+                db,
+                organization_id=org_id,
+                event_type="knowledge_gap",
+                actor_user_id=user_id,
+                properties={"query": query},
+            )
+

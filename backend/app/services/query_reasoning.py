@@ -55,7 +55,9 @@ class LLMProtocol(Protocol):
 
     async def invoke(self, prompt: str) -> str: ...
 
-    async def stream(self, prompt: str) -> AsyncIterator[str]: ...
+    def stream(self, prompt: str) -> AsyncIterator[str]:
+        """Stream tokens. Implement as async generator (``async def`` with ``yield``)."""
+        ...
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +173,7 @@ class MultiHopRetriever:
         self.hybrid_search = hybrid_search
         self.llm = llm
 
-    async def retrieve(
+    async def search(
         self,
         query: str,
         org_id: UUID,
@@ -242,11 +244,51 @@ class AnswerSynthesizer:
     def __init__(self, llm: LLMProtocol) -> None:
         self.llm = llm
 
+    def _build_context(
+        self,
+        query: str,
+        documents: list[SearchResult],
+        graph_entities: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Build the prompt context from documents and graph entities."""
+        context_parts: list[str] = []
+
+        if graph_entities:
+            entity_lines = [
+                f"Entity: {e.get('name', 'unknown')} ({e.get('entity_type', 'unknown')}): "
+                f"{e.get('description', '')}"
+                for e in graph_entities[:5]
+            ]
+            context_parts.append(
+                "--- Related Knowledge Graph Entities ---\n" + "\n".join(entity_lines) + "\n"
+            )
+
+        for i, doc in enumerate(documents[:8]):
+            title = doc.metadata.get("title", doc.metadata.get("filename", "Untitled"))
+            source = doc.metadata.get("source_type", "unknown")
+            content = getattr(doc, "content", "")
+            context_parts.append(f"--- Document {i + 1}: [{source}] {title} ---\n{content}\n")
+
+        return "\n".join(context_parts)
+
+    def _build_citations(self, documents: list[SearchResult]) -> list[dict[str, Any]]:
+        """Build citation list from documents."""
+        return [
+            {
+                "title": d.metadata.get("title", d.metadata.get("filename", "Untitled")),
+                "source_type": d.metadata.get("source_type", "unknown"),
+                "source_id": d.parent_doc_id or "",
+                "relevance_score": d.score,
+                "excerpt": (d.content or "")[:200],
+            }
+            for d in documents[:8]
+        ]
+
     async def synthesize(
         self,
         query: str,
         documents: list[SearchResult],
-        graph_entities: list[dict] | None = None,
+        graph_entities: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Generate a cited answer from retrieved documents and optional graph context.
 
@@ -255,41 +297,50 @@ class AnswerSynthesizer:
         with logfire.span(
             "AnswerSynthesizer.synthesize", query_length=len(query), doc_count=len(documents)
         ):
-            context_parts: list[str] = []
-
-            if graph_entities:
-                entity_lines = [
-                    f"Entity: {e.get('name', 'unknown')} ({e.get('entity_type', 'unknown')}): "
-                    f"{e.get('description', '')}"
-                    for e in graph_entities[:5]
-                ]
-                context_parts.append(
-                    "--- Related Knowledge Graph Entities ---\n" + "\n".join(entity_lines) + "\n"
-                )
-
-            for i, doc in enumerate(documents[:8]):
-                title = getattr(doc, "title", "Untitled")
-                source = getattr(doc, "source_type", "unknown")
-                content = getattr(doc, "content", "")
-                context_parts.append(f"--- Document {i + 1}: [{source}] {title} ---\n{content}\n")
-
-            context = "\n".join(context_parts)
+            context = self._build_context(query, documents, graph_entities)
             answer = await self.llm.invoke(SYNTHESIS_PROMPT.format(context=context, question=query))
 
         return {
             "answer": answer,
-            "citations": [
-                {
-                    "title": getattr(d, "title", "Untitled"),
-                    "source_type": getattr(d, "source_type", "unknown"),
-                    "source_id": str(getattr(d, "id", "")),
-                    "relevance_score": getattr(d, "score", 0.0),
-                    "excerpt": (getattr(d, "content", "") or "")[:200],
-                }
-                for d in documents[:8]
-            ],
+            "citations": self._build_citations(documents),
             "entities": graph_entities or [],
         }
+
+    async def synthesize_stream(
+        self,
+        query: str,
+        documents: list[SearchResult],
+        graph_entities: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Stream-token version of ``synthesize``.
+
+        Yields dicts with keys:
+        - ``type``: ``"token"`` | ``"citations"`` | ``"done"``
+        - ``data``: token text, citation list, or final metadata.
+        """
+        with logfire.span(
+            "AnswerSynthesizer.synthesize_stream",
+            query_length=len(query),
+            doc_count=len(documents),
+        ):
+            context = self._build_context(query, documents, graph_entities)
+            prompt = SYNTHESIS_PROMPT.format(context=context, question=query)
+
+            full_answer = ""
+            async for token in self.llm.stream(prompt):
+                full_answer += token
+                yield {"type": "token", "data": token}
+
+            citations = self._build_citations(documents)
+            yield {"type": "citations", "data": citations}
+            yield {
+                "type": "done",
+                "data": {
+                    "answer": full_answer,
+                    "citations": citations,
+                    "entities": graph_entities or [],
+                },
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -366,5 +417,26 @@ class QueryAnalyticsService:
         citations = answer.get("citations", [])
         has_answer = len(citations) > 0
 
+        from app.repositories import analytics as analytics_repo
+
+        # Log query to database
+        await analytics_repo.log_query(
+            self.db,
+            organization_id=org_id,
+            user_id=user_id,
+            query_text=query,
+            result_count=len(citations),
+            response_time_ms=latency_ms,
+            has_answer=has_answer,
+        )
+
         if not has_answer:
             logger.info("Knowledge gap detected for org %s: %r", org_id, query[:100])
+            # Log knowledge gap event
+            await analytics_repo.create_event(
+                self.db,
+                organization_id=org_id,
+                event_type="knowledge_gap",
+                actor_user_id=user_id,
+                properties={"query": query},
+            )
