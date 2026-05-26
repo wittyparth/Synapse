@@ -85,12 +85,18 @@ async def _run_decision_extraction(document_id: str, organization_id: str) -> di
     """Core decision extraction logic."""
     from app.db.session import get_worker_db_context
     from app.services.agents.decision_extractor import DecisionExtractorAgent
+    from app.services.llm import get_default_llm
+    from app.db.models.document import UnifiedDocument
 
-    async with get_worker_db_context():
-        agent = DecisionExtractorAgent(llm=LLMStub())
+    async with get_worker_db_context() as db:
+        doc = await db.get(UnifiedDocument, UUID(document_id))
+        content = doc.content if doc else "[Content loaded from document]"
+        llm = get_default_llm()
+        agent = DecisionExtractorAgent(llm=llm, db_session=db)
         decisions = await agent.extract(
-            content="[Content loaded from document]",
+            content=content,
             source_doc_id=UUID(document_id),
+            organization_id=UUID(organization_id),
         )
         return {
             "document_id": document_id,
