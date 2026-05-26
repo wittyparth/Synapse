@@ -72,20 +72,26 @@ class TestAnalyticsService:
 
     @pytest.mark.asyncio
     async def test_get_dashboard_returns_keys(self) -> None:
-        with patch("app.repositories.analytics_repo.get_event_counts", new=AsyncMock(return_value=[])), \
+        with patch("app.repositories.analytics_repo.get_event_counts", new=AsyncMock(return_value={})), \
              patch("app.repositories.analytics_repo.get_query_logs", new=AsyncMock(return_value=([], 0))), \
-             patch("app.repositories.decision_repo.get_list", new=AsyncMock(return_value=([], 0))), \
-             patch("app.repositories.conflict_repo.get_dashboard", new=AsyncMock(return_value={"total": 0})), \
-             patch("app.repositories.staleness_repo.get_dashboard", new=AsyncMock(return_value={"avg_score": 0.3})):
+             patch("app.repositories.analytics_repo.get_popular_queries", new=AsyncMock(return_value=[])), \
+             patch("app.repositories.analytics_repo.get_zero_result_queries", new=AsyncMock(return_value=[])), \
+             patch("app.repositories.analytics_repo.get_response_time_percentiles", new=AsyncMock(return_value={"p50": 10.0, "p95": 50.0, "p99": 100.0})), \
+             patch("app.repositories.analytics_repo.get_knowledge_coverage", new=AsyncMock(return_value=0.8)), \
+             patch("app.repositories.analytics_repo.get_connector_health", new=AsyncMock(return_value=[])), \
+             patch("app.repositories.analytics_repo.get_conflict_resolution_rate", new=AsyncMock(return_value=0.9)), \
+             patch("app.repositories.analytics_repo.get_staleness_distribution", new=AsyncMock(return_value={"fresh": 5})), \
+             patch("app.repositories.analytics_repo.get_entity_weekly_growth", new=AsyncMock(return_value=[])), \
+             patch("app.repositories.analytics_repo.get_decision_weekly_velocity", new=AsyncMock(return_value=[])):
             svc = AnalyticsService(db=MagicMock())
             result = await svc.get_org_dashboard(uuid4())
         assert "queries_30d" in result
-        assert "conflicts" in result
-        assert "staleness" in result
+        assert "conflict_resolution_rate" in result
+        assert "staleness_distribution" in result
 
     @pytest.mark.asyncio
     async def test_get_knowledge_gaps_returns_list(self) -> None:
-        with patch("app.repositories.analytics_repo.get_query_logs", new=AsyncMock(return_value=([], 0))):
+        with patch("app.repositories.analytics_repo.get_zero_result_queries", new=AsyncMock(return_value=[])):
             svc = AnalyticsService(db=MagicMock())
             result = await svc.get_knowledge_gaps(uuid4())
         assert "knowledge_gaps" in result
@@ -120,7 +126,11 @@ class TestOnboardingService:
 
 class TestWebhookDispatcher:
     def test_supported_events_includes_conflict(self) -> None:
-        dispatcher = WebhookDispatcher(webhook_service=AsyncMock())
+        dispatcher = WebhookDispatcher(
+            webhook_service=AsyncMock(),
+            db_session_factory=MagicMock(),
+            redis_client=MagicMock()
+        )
         events = dispatcher.get_supported_events()
         assert WebhookEventType.CONFLICT_DETECTED in events
 
@@ -128,6 +138,19 @@ class TestWebhookDispatcher:
     async def test_dispatch_returns_int(self) -> None:
         svc = AsyncMock()
         svc.dispatch_event = AsyncMock()
-        dispatcher = WebhookDispatcher(webhook_service=svc)
+        
+        mock_db = AsyncMock()
+        mock_result = MagicMock()
+        mock_result.scalars.return_value.all.return_value = []
+        mock_db.execute = AsyncMock(return_value=mock_result)
+        
+        db_session_factory = MagicMock()
+        db_session_factory.return_value.__aenter__.return_value = mock_db
+        
+        dispatcher = WebhookDispatcher(
+            webhook_service=svc,
+            db_session_factory=db_session_factory,
+            redis_client=MagicMock()
+        )
         result = await dispatcher.dispatch("test.event", {"key": "value"})
         assert isinstance(result, int)

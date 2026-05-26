@@ -96,11 +96,17 @@ async def client_with_overrides(
     """
     from app.api.deps import resolve_org_id
 
-    # Mock the execute() chain used by _validate_org_access:
-    #   db.execute(stmt) -> Result -> scalar_one_or_none() -> truthy (membership found)
+    # Mock the execute() chain used by require_permission / _validate_org_access:
     mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = MagicMock()
     mock_result.scalars.return_value.all.return_value = []
+    
+    # Mock for get_user_org_role
+    mock_member = MagicMock()
+    mock_member.role = MagicMock()
+    mock_member.role.value = "admin"
+    mock_result.scalars.return_value.first.return_value = mock_member
+    
     mock_db_session.execute.return_value = mock_result
     mock_db_session.scalar.return_value = 0
 

@@ -11,7 +11,12 @@ from app.services.knowledge_graph.querier import GraphQuerier
 
 @pytest.fixture
 def mock_db() -> AsyncMock:
-    return AsyncMock()
+    db = AsyncMock()
+    from unittest.mock import MagicMock
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = []
+    db.execute = AsyncMock(return_value=mock_result)
+    return db
 
 
 @pytest.fixture

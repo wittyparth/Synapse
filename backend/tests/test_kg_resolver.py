@@ -120,7 +120,10 @@ class TestEntityResolver:
         mock_repo.get_by_normalized_name = AsyncMock(return_value=mock_entity_obj)
 
         resolver = EntityResolver(repo=mock_repo)
-        result = await resolver._stage1_exact_match("Auth Service", org_id=uuid4())
+        mock_entity = AsyncMock()
+        mock_entity.name = "Auth Service"
+        mock_entity.entity_type = "service"
+        result = await resolver._stage1_exact_match(mock_entity, org_id=uuid4())
         assert result is not None
         assert result.name == "Auth Service"
 
@@ -132,7 +135,10 @@ class TestEntityResolver:
         mock_repo.get_alias = AsyncMock(return_value=None)
 
         resolver = EntityResolver(repo=mock_repo)
-        result = await resolver._stage1_exact_match("Brand New", org_id=uuid4())
+        mock_entity = AsyncMock()
+        mock_entity.name = "Brand New"
+        mock_entity.entity_type = "concept"
+        result = await resolver._stage1_exact_match(mock_entity, org_id=uuid4())
         assert result is None
 
     @pytest.mark.asyncio

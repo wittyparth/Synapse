@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -19,35 +19,37 @@ class TestSupervisorAgent:
     @pytest.mark.asyncio
     async def test_route_to_query(self) -> None:
         llm = AsyncMock()
-        llm.invoke = AsyncMock(return_value="query")
+        llm.invoke = AsyncMock(return_value='{"category": "query", "confidence": 0.9, "reasoning": "factual request"}')
         agent = SupervisorAgent(llm=llm)
         result = await agent.route("How does auth work?")
-        assert result == "query"
+        assert result.category == "query"
+        assert result.confidence == 0.9
 
     @pytest.mark.asyncio
     async def test_route_to_conflict(self) -> None:
         llm = AsyncMock()
-        llm.invoke = AsyncMock(return_value="conflict")
+        llm.invoke = AsyncMock(return_value='{"category": "conflict", "confidence": 0.95, "reasoning": "contradiction found"}')
         agent = SupervisorAgent(llm=llm)
         result = await agent.route("These two docs contradict")
-        assert result == "conflict"
+        assert result.category == "conflict"
+        assert result.confidence == 0.95
 
     @pytest.mark.asyncio
     async def test_route_fallback(self) -> None:
         llm = AsyncMock()
-        llm.invoke = AsyncMock(return_value="unknown_category")
+        llm.invoke = AsyncMock(return_value='{"category": "unknown_category", "confidence": 0.9, "reasoning": "fallback"}')
         agent = SupervisorAgent(llm=llm)
         result = await agent.route("Something")
-        assert result == "query"
+        assert result.category == "query"
 
     @pytest.mark.asyncio
     async def test_dispatch_returns_agent_name(self) -> None:
         llm = AsyncMock()
-        llm.invoke = AsyncMock(return_value="decision")
+        llm.invoke = AsyncMock(return_value='{"category": "decision", "confidence": 0.9, "reasoning": "decision capture request"}')
         agent = SupervisorAgent(llm=llm)
         result = await agent.dispatch("What was decided?", organization_id=uuid4())
         assert result["agent"] == "decision"
-        assert "query" in result
+        assert result["confidence"] == 0.9
 
 
 class TestConsolidationAgent:
@@ -118,28 +120,30 @@ class TestOnboardingAgent:
     """Tests for OnboardingAgent."""
 
     @pytest.mark.asyncio
-    async def test_generate_orientation_with_entities(self) -> None:
+    async def test_generate_path_success(self) -> None:
         llm = AsyncMock()
-        llm.invoke = AsyncMock(return_value="Welcome to the team!")
-        querier = AsyncMock()
-        querier.search_by_query = AsyncMock(
-            return_value=[{"name": "Auth Service", "entity_type": "service"}]
-        )
-        agent = OnboardingAgent(llm=llm, graph_querier=querier, db_session=None)
-        result = await agent.generate_orientation(
-            org_id=uuid4(),
-            organization_name="TestOrg",
-            role="engineer",
-        )
-        assert result["entity_count"] > 0
-        assert "orientation" in result
+        llm.invoke = AsyncMock(side_effect=[
+            '["Auth", "Database"]',
+            '{"role": "engineer", "steps": [{"title": "Auth", "query": "auth", "expected_outcomes": ["auth info"], "relevant_entities": ["AuthService"], "estimated_minutes": 30, "order": 1}], "total_estimated_minutes": 30, "knowledge_domains": ["Auth"]}'
+        ])
+        db = AsyncMock()
+        with patch("app.repositories.entity_repo.search_entities", new=AsyncMock(return_value=([], 0))):
+            agent = OnboardingAgent(llm=llm, db_session=db)
+            result = await agent.generate_path("engineer", org_id=uuid4())
+        assert result.role == "engineer"
+        assert len(result.steps) > 0
+        assert result.steps[0].title == "Auth"
 
     @pytest.mark.asyncio
-    async def test_generate_orientation_empty_graph(self) -> None:
+    async def test_ask_returns_answer(self) -> None:
         llm = AsyncMock()
-        querier = AsyncMock()
-        querier.search_by_query = AsyncMock(return_value=[])
-        agent = OnboardingAgent(llm=llm, graph_querier=querier, db_session=None)
-        result = await agent.generate_orientation(org_id=uuid4())
-        assert result["entity_count"] == 0
-        assert "being built" in result["orientation"]
+        llm.invoke = AsyncMock(return_value="Answer. Confidence: 0.95")
+        mock_path = MagicMock()
+        mock_path.steps = [{"relevant_entities": ["AuthService"]}]
+        db = AsyncMock()
+        with patch("app.repositories.analytics_repo.get_path", new=AsyncMock(return_value=mock_path)), \
+             patch("app.repositories.entity_repo.search_entities", new=AsyncMock(return_value=([], 0))):
+            agent = OnboardingAgent(llm=llm, db_session=db)
+            result = await agent.ask(uuid4(), "What is the auth method?", org_id=uuid4(), db=db)
+        assert "Answer." in result["answer"]
+        assert result["confidence"] == 0.95
