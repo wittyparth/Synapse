@@ -233,12 +233,14 @@ class RetrievalService(BaseRetrievalService):
 
         start_time = time.time()
 
-        # Step 1: Execute Vector Search via the Vector Store
+        # Step 1: Execute Vector Search via the Vector Store (which does native hybrid if supported)
         raw_results = await self.store.search(
             collection_name=collection_name,
             query=query,
             filter=filter,
             limit=limit * fetch_multiplier,
+            dense_weight=dense_weight,
+            bm25_weight=bm25_weight,
         )
 
         search_time = time.time() - start_time
@@ -247,8 +249,10 @@ class RetrievalService(BaseRetrievalService):
             f"found {len(raw_results)} results"
         )
 
-        # Step 1b: Hybrid search (BM25 + vector fusion) if enabled
-        if self._hybrid_enabled:
+        # Step 1b: Hybrid search (BM25 + vector fusion) if enabled locally (only if not already native)
+        from app.rag.vectorstore import QdrantVectorStore
+        is_qdrant = isinstance(self.store, QdrantVectorStore)
+        if self._hybrid_enabled and not is_qdrant:
             bm25_results = await self._bm25_search(query, collection_name, limit * fetch_multiplier)
             if bm25_results:
                 raw_results = self._rrf_fuse(

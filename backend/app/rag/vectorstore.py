@@ -142,6 +142,12 @@ from qdrant_client.models import (
     MatchValue,
     PointStruct,
     VectorParams,
+    SparseVectorParams,
+    SparseIndexParams,
+    Prefetch,
+    FusionQuery,
+    Fusion,
+    Document as QdrantDocument,
 )
 
 from app.core.config import settings as app_settings
@@ -164,13 +170,31 @@ class QdrantVectorStore(BaseVectorStore):
     async def _ensure_collection(self, name: str) -> None:
         collections = await self.client.get_collections()
         if name not in [c.name for c in collections.collections]:
-            await self.client.create_collection(
-                collection_name=name,
-                vectors_config=VectorParams(
-                    size=self.settings.embeddings_config.dim,
-                    distance=Distance.COSINE,
-                ),
-            )
+            if name.endswith("_documents"):
+                await self.client.create_collection(
+                    collection_name=name,
+                    vectors_config={
+                        "dense": VectorParams(
+                            size=self.settings.embeddings_config.dim,
+                            distance=Distance.COSINE,
+                        )
+                    },
+                    sparse_vectors_config={
+                        "sparse": SparseVectorParams(
+                            index=SparseIndexParams(
+                                on_disk=True,
+                            )
+                        )
+                    }
+                )
+            else:
+                await self.client.create_collection(
+                    collection_name=name,
+                    vectors_config=VectorParams(
+                        size=self.settings.embeddings_config.dim,
+                        distance=Distance.COSINE,
+                    ),
+                )
             # Create a text payload index for content to support fast keyword filtering
             from qdrant_client.models import TextIndexParams, TextIndexType, TokenizerType
             await self.client.create_payload_index(
@@ -189,18 +213,29 @@ class QdrantVectorStore(BaseVectorStore):
         if not document.chunked_pages:
             raise ValueError("Document has no chunked pages.")
         vectors = self.embedder.embed_document(document)
-        points = [
-            PointStruct(
-                id=chunk.chunk_id,
-                vector=vectors[i],
-                payload={
-                    "content": chunk.chunk_content,
-                    "parent_doc_id": chunk.parent_doc_id,
-                    "metadata": self._build_chunk_metadata(chunk, document),
-                },
+        points = []
+        for i, chunk in enumerate(document.chunked_pages):
+            if collection_name.endswith("_documents"):
+                vector = {
+                    "dense": vectors[i],
+                    "sparse": QdrantDocument(
+                        text=chunk.chunk_content,
+                        model="qdrant/bm25"
+                    )
+                }
+            else:
+                vector = vectors[i]
+            points.append(
+                PointStruct(
+                    id=chunk.chunk_id,
+                    vector=vector,
+                    payload={
+                        "content": chunk.chunk_content,
+                        "parent_doc_id": chunk.parent_doc_id,
+                        "metadata": self._build_chunk_metadata(chunk, document),
+                    },
+                )
             )
-            for i, chunk in enumerate(document.chunked_pages)
-        ]
         await self.client.upsert(collection_name=collection_name, points=points)
 
     async def keyword_search(
@@ -230,9 +265,14 @@ class QdrantVectorStore(BaseVectorStore):
         ]
 
     async def search(
-        self, collection_name: str, query: str, limit: int = 4, filter: str = ""
+        self,
+        collection_name: str,
+        query: str,
+        limit: int = 4,
+        filter: str = "",
+        dense_weight: float = 0.5,
+        bm25_weight: float = 0.5,
     ) -> list[SearchResult]:
-        query_vector = self.embedder.embed_query(query)
         qdrant_filter = None
         if filter and "parent_doc_id" in filter:
             import re
@@ -242,12 +282,52 @@ class QdrantVectorStore(BaseVectorStore):
                 qdrant_filter = Filter(
                     must=[FieldCondition(key="parent_doc_id", match=MatchValue(value=m.group(1)))]
                 )
-        results = await self.client.search(
-            collection_name=collection_name,
-            query_vector=query_vector,
-            limit=limit,
-            query_filter=qdrant_filter,
-        )
+
+        if collection_name.endswith("_documents"):
+            query_vector = self.embedder.embed_query(query)
+            try:
+                response = await self.client.query_points(
+                    collection_name=collection_name,
+                    prefetch=[
+                        Prefetch(
+                            query=query_vector,
+                            using="dense",
+                            limit=limit * 2,
+                        ),
+                        Prefetch(
+                            query=QdrantDocument(
+                                text=query,
+                                model="qdrant/bm25"
+                            ),
+                            using="sparse",
+                            limit=limit * 2,
+                        ),
+                    ],
+                    query=FusionQuery(
+                        fusion=Fusion.RRF,
+                        weights=[dense_weight, bm25_weight]
+                    ),
+                    query_filter=qdrant_filter,
+                    limit=limit,
+                    with_payload=True
+                )
+                hits = response.points
+            except Exception as e:
+                logger.warning(f"Qdrant query_points failed: {e}. Falling back to standard search.")
+                hits = await self.client.search(
+                    collection_name=collection_name,
+                    query_vector=query_vector,
+                    limit=limit,
+                    query_filter=qdrant_filter,
+                )
+        else:
+            query_vector = self.embedder.embed_query(query)
+            hits = await self.client.search(
+                collection_name=collection_name,
+                query_vector=query_vector,
+                limit=limit,
+                query_filter=qdrant_filter,
+            )
         return [
             SearchResult(
                 content=hit.payload.get("content", ""),

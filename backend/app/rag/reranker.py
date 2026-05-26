@@ -63,16 +63,16 @@ class BaseReranker(ABC):
 class CohereReranker(BaseReranker):
     """Cohere reranker implementation using the Cohere Rerank API.
 
-    Uses Cohere's rerank-v3.5 model to improve search result relevance.
+    Uses Cohere's rerank-v4.0-pro model to improve search result relevance.
     Requires COHERE_API_KEY to be set in environment variables.
     """
 
-    def __init__(self, api_key: str, model: str = "rerank-v3.5"):
+    def __init__(self, api_key: str, model: str = "rerank-v4.0-pro"):
         """Initialize the Cohere reranker.
 
         Args:
             api_key: Cohere API key for authentication.
-            model: The Cohere reranker model to use (default: rerank-v3.5).
+            model: The Cohere reranker model to use (default: rerank-v4.0-pro).
         """
         self.api_key = api_key
         self.model = model
