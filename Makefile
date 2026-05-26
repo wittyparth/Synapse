@@ -1,7 +1,7 @@
-.PHONY: install format lint test run clean help db-init
+.PHONY: install format lint test run clean help db-init fetch-openapi generate-api-types regenerate-api frontend-setup run-frontend
 
 # === Quick Start (one command to rule them all) ===
-quickstart: install docker-up
+quickstart: install docker-up regenerate-api
 	@echo "Waiting for database to be ready..."
 	@sleep 8
 	@echo "Creating initial migration..."
@@ -12,10 +12,11 @@ quickstart: install docker-up
 	cd backend && uv run synapse user create --email admin@example.com --password admin123 --superuser 2>/dev/null || true
 	@echo ""
 	@echo "🚀 Ready! All services running:"
-	@echo "   API:      http://localhost:8000"
-	@echo "   Docs:     http://localhost:8000/docs"
-	@echo "   Frontend: Run 'cd frontend && bun install && bun dev' or 'make docker-frontend'"
-	@echo "   Admin:    http://localhost:8000/admin (admin@example.com / admin123)"
+	@echo "   API:        http://localhost:8000"
+	@echo "   Docs:       http://localhost:8000/docs"
+	@echo "   Admin:      http://localhost:8000/admin (admin@example.com / admin123)"
+	@echo "   Frontend:   cd frontend && bun dev"
+	@echo "   Docker:     make docker-frontend"
 
 # === Setup ===
 install:
@@ -78,6 +79,30 @@ db-current:
 db-history:
 	uv run --directory backend synapse db history
 
+# === API Types (OpenAPI → TypeScript) ===
+fetch-openapi:
+	@echo "Fetching OpenAPI spec from backend..."
+	@cd frontend && bash scripts/fetch-openapi.sh 2>&1 || echo "  ⚠️  Could not fetch (backend may not be running)"
+	@echo ""
+
+generate-api-types:
+	@echo "Generating TypeScript types from local openapi.json..."
+	@cd frontend && bash scripts/generate-api-types.sh 2>&1 || echo "  ⚠️  Type generation failed (run 'make fetch-openapi' first)"
+	@echo ""
+
+regenerate-api:
+	@echo "Regenerating API types (fetch + convert)..."
+	@cd frontend && bash scripts/regenerate-api.sh 2>&1 || echo "  ⚠️  API regeneration failed (backend may not be running)"
+	@echo ""
+
+frontend-setup:
+	@echo "Installing frontend dependencies..."
+	cd frontend && bun install
+	@echo "Regenerating API types..."
+	@cd frontend && bash scripts/regenerate-api.sh 2>&1 || echo "  ⚠️  API regeneration skipped (backend may not be running)"
+	@echo "✅ Frontend ready!"
+	@echo ""
+
 # === Server ===
 run:
 	uv run --directory backend synapse server run --reload
@@ -136,9 +161,15 @@ docker-build:
 docker-shell:
 	docker-compose exec app /bin/bash
 
+# === Frontend (Local Development) ===
+run-frontend: regenerate-api
+	@echo "Starting frontend dev server..."
+	cd frontend && bun dev
+	@echo ""
+
 # === Docker: Frontend (Development) ===
 docker-frontend:
-	docker-compose -f docker-compose.frontend.yml up -d
+	docker-compose -f docker-compose.frontend.yml up -d --build
 	@echo ""
 	@echo "✅ Frontend started!"
 	@echo "   URL: http://localhost:3000"
@@ -225,10 +256,15 @@ help:
 	@echo "  make install       Install dependencies + pre-commit hooks"
 	@echo ""
 	@echo "Development:"
-	@echo "  make run           Start dev server (with hot reload)"
-	@echo "  make test          Run tests"
-	@echo "  make lint          Check code quality"
-	@echo "  make format        Auto-format code"
+	@echo "  make run                 Start API dev server (with hot reload)"
+	@echo "  make fetch-openapi       Fetch OpenAPI spec from backend → openapi.json"
+	@echo "  make generate-api-types  Convert local openapi.json → TypeScript types"
+	@echo "  make regenerate-api      Fetch + convert (full pipeline)"
+	@echo "  make frontend-setup      Install frontend deps + regenerate API types"
+	@echo "  make run-frontend        Regenerate types + start frontend dev server"
+	@echo "  make test                Run tests"
+	@echo "  make lint                Check code quality"
+	@echo "  make format              Auto-format code"
 	@echo ""
 	@echo "Database:"
 	@echo "  make db-init       Initialize database (start + migrate)"

@@ -11,13 +11,18 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
+        - NEXT_PUBLIC_API_URL=http://host.docker.internal:8000
+        - NEXT_PUBLIC_WS_URL=ws://host.docker.internal:8000
         - NEXT_PUBLIC_RAG_ENABLED=true
     container_name: synapse_frontend
     ports:
       - "3000:3000"
+    command: bash scripts/docker-start.sh
     environment:
       - NODE_ENV=development
       - BACKEND_URL=http://host.docker.internal:8000
+      - NEXT_PUBLIC_API_URL=http://host.docker.internal:8000
+      - NEXT_PUBLIC_WS_URL=ws://host.docker.internal:8000
       - BACKEND_WS_URL=ws://host.docker.internal:8000
       - NEXT_PUBLIC_RAG_ENABLED=true
     extra_hosts:
