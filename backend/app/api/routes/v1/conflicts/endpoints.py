@@ -15,26 +15,13 @@ from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DBSession, OrgID
 from app.core.exceptions import AuthorizationError
+from app.core.permissions import require_permission
 from app.schemas.conflict import ConflictUpdate
 from app.services.conflict import ConflictService
 
 router = APIRouter()
 
 
-async def _validate_org_access(db: DBSession, user: CurrentUser, organization_id: UUID) -> None:
-    """Ensure the current user belongs to the target organization."""
-    from app.db.models.organization import OrganizationMember
-
-    result = await db.execute(
-        select(OrganizationMember).where(
-            OrganizationMember.user_id == user.id,
-            OrganizationMember.organization_id == organization_id,
-        )
-    )
-    if result.scalar_one_or_none() is None:
-        raise AuthorizationError(
-            message="User does not belong to this organization",
-        )
 
 
 @router.get("/dashboard")
@@ -44,7 +31,7 @@ async def conflict_dashboard(
     organization_id: OrgID = None,
 ) -> Any:
     """Get conflict dashboard statistics."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "conflict", "read")
     service = ConflictService(db)
     return await service.dashboard(organization_id)
 
@@ -60,7 +47,7 @@ async def list_conflicts(
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
     """List conflicts with optional filters."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "conflict", "read")
     service = ConflictService(db)
     return await service.list(
         organization_id,
@@ -79,7 +66,7 @@ async def get_conflict(
     organization_id: OrgID = None,
 ) -> Any:
     """Get a conflict with its evidence."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "conflict", "read")
     service = ConflictService(db)
     return await service.get(conflict_id)
 
@@ -93,7 +80,7 @@ async def update_conflict(
     organization_id: OrgID = None,
 ) -> Any:
     """Update a conflict's status or metadata."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "conflict", "read")
     service = ConflictService(db)
     return await service.update(conflict_id, data)
 
@@ -108,7 +95,7 @@ async def resolve_conflict(
     organization_id: OrgID = None,
 ) -> Any:
     """Resolve a conflict with type and optional note."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "conflict", "resolve")
     service = ConflictService(db)
     return await service.resolve(
         conflict_id,

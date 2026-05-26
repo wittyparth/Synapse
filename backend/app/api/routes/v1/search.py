@@ -27,6 +27,7 @@ from app.api.deps import (
     RetrievalSvc,
 )
 from app.core.exceptions import AuthorizationError, NotFoundError
+from app.core.permissions import require_permission
 from app.schemas.search import (
     RelatedRequest,
     RelatedResponse,
@@ -41,20 +42,6 @@ from app.schemas.search import (
 router = APIRouter()
 
 
-async def _validate_org_access(db: DBSession, user: CurrentUser, organization_id: UUID) -> None:
-    """Ensure the current user belongs to the target organization."""
-    from app.db.models.organization import OrganizationMember
-
-    result = await db.execute(
-        select(OrganizationMember).where(
-            OrganizationMember.user_id == user.id,
-            OrganizationMember.organization_id == organization_id,
-        )
-    )
-    if result.scalar_one_or_none() is None:
-        raise AuthorizationError(
-            message="User does not belong to this organization",
-        )
 
 
 @router.post("/ask", response_model=SearchResponse)
@@ -69,7 +56,7 @@ async def ask_question(
     organization_id: OrgID = None,
 ) -> Any:
     """Submit a natural language question and get an LLM-synthesized answer with citations."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
 
     collection = f"org_{organization_id}_documents"
 
@@ -138,7 +125,7 @@ async def ask_question_stream(
     Streams tokens as ``token`` events, then sends ``citations`` and ``done`` events.
     Browser consumers use ``EventSource`` or ``fetch`` with ``ReadableStream``.
     """
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
     collection = f"org_{organization_id}_documents"
 
     match body.mode:
@@ -187,7 +174,7 @@ async def search_suggestions(
     organization_id: OrgID = None,
 ) -> Any:
     """Get query autocomplete suggestions from entity names."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
 
     from app.repositories import entity_repo
 
@@ -219,7 +206,7 @@ async def related_documents(
     organization_id: OrgID = None,
 ) -> Any:
     """Find documents related to a given document using semantic similarity."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
 
     from app.db.models.rag_document import RAGDocument
 

@@ -20,6 +20,7 @@ from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DBSession, OrgID, require_org_role
 from app.core.exceptions import AuthorizationError
+from app.core.permissions import require_permission
 from app.db.models.organization import OrganizationMemberRole
 from app.schemas.decision import (
     DecisionCreate,
@@ -32,20 +33,6 @@ from app.services.decision import DecisionService
 router = APIRouter()
 
 
-async def _validate_org_access(db: DBSession, user: CurrentUser, organization_id: UUID) -> None:
-    """Ensure the current user belongs to the target organization."""
-    from app.db.models.organization import OrganizationMember
-
-    result = await db.execute(
-        select(OrganizationMember).where(
-            OrganizationMember.user_id == user.id,
-            OrganizationMember.organization_id == organization_id,
-        )
-    )
-    if result.scalar_one_or_none() is None:
-        raise AuthorizationError(
-            message="User does not belong to this organization",
-        )
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -80,7 +67,7 @@ async def list_decisions(
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
     """List decisions with optional filters."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "decision", "read")
     service = DecisionService(db)
     decisions = await service.list(
         organization_id,
@@ -100,7 +87,7 @@ async def get_decision(
     organization_id: OrgID = None,
 ) -> Any:
     """Get a decision with its options and outcomes."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "decision", "read")
     service = DecisionService(db)
     decision = await service.get(decision_id)
     options = await service.get_options(decision_id)
@@ -157,10 +144,7 @@ async def update_decision(
     service = DecisionService(db)
     decision = await service.get(decision_id)
     # Fetch the decision's org, then verify user belongs to it with sufficient role
-    await _validate_org_access(db, user, decision.organization_id)
-    await require_org_role(OrganizationMemberRole.MEMBER)(
-        db, user, organization_id=decision.organization_id
-    )
+    await require_permission(db, user.id, decision.organization_id, "decision", "update")
     updated = await service.update(decision_id, data)
     return {"id": str(updated.id), "status": "updated"}
 
@@ -176,7 +160,7 @@ async def add_decision_option(
     """Add an option to a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    await _validate_org_access(db, user, decision.organization_id)
+    await require_permission(db, user.id, decision.organization_id, "decision", "update")
     updated = await service.add_option(decision_id, data)
     return {"id": str(updated.id), "status": "option_added"}
 
@@ -192,7 +176,7 @@ async def add_decision_outcome(
     """Log an outcome for a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    await _validate_org_access(db, user, decision.organization_id)
+    await require_permission(db, user.id, decision.organization_id, "decision", "update")
     updated = await service.add_outcome(decision_id, data, user_id=user.id)
     return {"id": str(updated.id), "status": "outcome_logged"}
 
@@ -206,7 +190,7 @@ async def list_decision_outcomes(
     """List outcomes for a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    await _validate_org_access(db, user, decision.organization_id)
+    await require_permission(db, user.id, decision.organization_id, "decision", "read")
     outcomes = await service.get_outcomes(decision_id)
     return {
         "items": [
@@ -235,7 +219,7 @@ async def search_decisions(
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
     """Search decisions by text, entity, or date range."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "decision", "read")
     service = DecisionService(db)
     from datetime import date
 
@@ -274,7 +258,7 @@ async def decision_timeline(
     date_to: str | None = Query(None),
 ) -> Any:
     """Get chronological decision timeline."""
-    await _validate_org_access(db, user, organization_id)
+    await require_permission(db, user.id, organization_id, "decision", "read")
     service = DecisionService(db)
     from datetime import date
 

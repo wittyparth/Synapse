@@ -170,8 +170,10 @@ A FastAPI project
     # Logfire instrumentation
     instrument_app(app)
 
-    # Request ID middleware (for request correlation/debugging)
-    app.add_middleware(RequestIDMiddleware)
+    # Structlog middleware (for JSON logging and request correlation)
+    from app.core.logging_config import StructlogMiddleware
+
+    app.add_middleware(StructlogMiddleware)
 
     # Security headers middleware
     from app.core.middleware import SecurityHeadersMiddleware
