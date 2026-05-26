@@ -128,8 +128,6 @@ class LangGraphAssistant:
         # Prepend system message to the conversation
         messages = [SystemMessage(content=self.system_prompt), *state["messages"]]
 
-        response = model.invoke(messages)
-
         with logfire.span("LLM call", model=self.model_name):
             response = model.invoke(messages)
 
