@@ -72,6 +72,39 @@ class Settings(BaseSettings):
     DB_MAX_OVERFLOW: int = 10
     DB_POOL_TIMEOUT: int = 30
 
+    # === Token Encryption ===
+    TOKEN_ENCRYPTION_KEY: str = ""
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def fernet_key(self) -> bytes:
+        """Validate or generate a Fernet key for token encryption."""
+        from cryptography.fernet import Fernet
+        import logging
+
+        if not self.TOKEN_ENCRYPTION_KEY:
+            # Generate a temporary key for local dev if not set
+            key = Fernet.generate_key()
+            env = getattr(self, "ENVIRONMENT", "local")
+            if env == "production":
+                logging.getLogger(__name__).error(
+                    "TOKEN_ENCRYPTION_KEY is empty in production! Generating a temporary key. "
+                    "Tokens encrypted with this key will be lost on restart."
+                )
+            else:
+                logging.getLogger(__name__).warning(
+                    "TOKEN_ENCRYPTION_KEY not set, using ephemeral generated key."
+                )
+            return key
+        
+        try:
+            # Test if it's a valid Fernet key
+            key_bytes = self.TOKEN_ENCRYPTION_KEY.encode() if isinstance(self.TOKEN_ENCRYPTION_KEY, str) else self.TOKEN_ENCRYPTION_KEY
+            Fernet(key_bytes)
+            return key_bytes
+        except Exception as exc:
+            raise ValueError(f"Invalid TOKEN_ENCRYPTION_KEY: must be a valid 32-byte base64 Fernet key. {exc}")
+
     # === Auth (SECRET_KEY for JWT/Session/Admin) ===
     SECRET_KEY: str = "change-me-in-production-use-openssl-rand-hex-32"
 

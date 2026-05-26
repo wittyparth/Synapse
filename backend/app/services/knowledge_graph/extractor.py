@@ -4,11 +4,19 @@ Implements Paragraph Group Chunking (PGC) for document segmentation and
 OpenAI-compatible structured output for type-safe entity/relationship extraction
 with validation-guided retry on schema failures.
 
+Enhancements (Phase 3):
+- Parallel batch extraction with configurable concurrency
+- Additional entity types: meeting, process, system, api_endpoint, repository,
+  ticket, customer
+- Temporal extraction: valid_from / valid_until on ExtractedEntity
+- Quote attribution: source_author on ExtractedEntity
+
 See: docs/features/02-knowledge-graph.md Part 2
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Literal
 
@@ -23,16 +31,68 @@ logger = logging.getLogger(__name__)
 
 
 class ExtractedEntity(BaseModel):
-    """An entity extracted from document text by the LLM."""
+    """An entity extracted from document text by the LLM.
+
+    Fields:
+        entity_type: Canonical type label for the entity.
+        name: Canonical name (preferred over raw mention surface forms).
+        description: Brief description derived from the surrounding context.
+        properties: Arbitrary key-value metadata (status, owner, version, …).
+        source_quotes: Exact text spans that evidence the entity's presence.
+        confidence: Extraction confidence in [0, 1].
+        valid_from: ISO-8601 date/datetime when the entity became valid, if
+            determinable from the text (e.g. "John joined in Jan 2022").
+        valid_until: ISO-8601 date/datetime when the entity ceased to be valid,
+            if determinable from the text (e.g. "Jane was CTO until March 2024").
+        source_author: Name or identifier of the author/user who made this
+            claim, when derivable from document metadata or attribution markers.
+    """
 
     entity_type: Literal[
-        "person", "project", "product", "decision", "technology", "team", "document", "concept"
+        "person",
+        "project",
+        "product",
+        "decision",
+        "technology",
+        "team",
+        "document",
+        "concept",
+        "meeting",
+        "process",
+        "system",
+        "api_endpoint",
+        "repository",
+        "ticket",
+        "customer",
     ]
     name: str = Field(description="Canonical entity name")
     description: str | None = Field(default=None, description="Brief description from context")
     properties: dict[str, Any] = Field(default_factory=dict, description="Key-value properties")
     source_quotes: list[str] = Field(description="Exact text spans that evidence this entity")
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    # --- Temporal fields ---
+    valid_from: str | None = Field(
+        default=None,
+        description=(
+            "ISO-8601 date or datetime when the entity became valid "
+            "(e.g. start date, join date). Only set when the text contains a clear date."
+        ),
+    )
+    valid_until: str | None = Field(
+        default=None,
+        description=(
+            "ISO-8601 date or datetime when the entity ceased to be valid "
+            "(e.g. departure date, end of tenure). Only set when the text contains a clear date."
+        ),
+    )
+    # --- Attribution ---
+    source_author: str | None = Field(
+        default=None,
+        description=(
+            "Name or identifier of the author / speaker who made this claim. "
+            "Set when derivable from document metadata or inline attribution."
+        ),
+    )
 
 
 class ExtractedRelationship(BaseModel):
@@ -50,6 +110,11 @@ class ExtractedRelationship(BaseModel):
         "contradicts",
         "supersedes",
         "related_to",
+        "owns",
+        "implements",
+        "documents",
+        "assigned_to",
+        "part_of",
     ]
     description: str | None = None
     source_quote: str = Field(description="Exact text span evidencing this relationship")
@@ -114,6 +179,16 @@ class ParagraphGroupChunker:
 # Entity Extractor
 # ---------------------------------------------------------------------------
 
+_ENTITY_TYPES = (
+    "person, project, product, decision, technology, team, document, concept, "
+    "meeting, process, system, api_endpoint, repository, ticket, customer"
+)
+
+_RELATIONSHIP_TYPES = (
+    "works_on, leads, decided_by, mentions, uses, depends_on, contradicts, "
+    "supersedes, related_to, owns, implements, documents, assigned_to, part_of"
+)
+
 
 class EntityExtractor:
     """LLM-based entity and relationship extractor.
@@ -127,20 +202,38 @@ class EntityExtractor:
         extractor = EntityExtractor()
         chunks = extractor.chunker.chunk(document_text)
         result = await extractor.extract_with_retry(chunks, llm)
+
+    For high-throughput pipelines, use ``extract_parallel`` to process many
+    individual chunks concurrently with bounded concurrency::
+
+        result = await extractor.extract_parallel(chunks, llm, max_concurrent=3)
     """
 
-    EXTRACTION_SYSTEM_PROMPT: str = """You are extracting entities and relationships from organizational documents.
+    EXTRACTION_SYSTEM_PROMPT: str = f"""You are extracting entities and relationships from organizational documents.
 
-ENTITY TYPES: person, project, product, decision, technology, team, document, concept
-RELATIONSHIP TYPES: works_on, leads, decided_by, mentions, uses, depends_on, contradicts, supersedes, related_to
+ENTITY TYPES: {_ENTITY_TYPES}
+RELATIONSHIP TYPES: {_RELATIONSHIP_TYPES}
 
 RULES:
 1. Every entity MUST have at least one source_quote — the exact text that proves it exists.
 2. Every relationship MUST have a source_quote — the text that proves the connection.
 3. Use canonical names (e.g., "Authentication Service" not "auth service" or "auth svc").
-4. Extract properties as key-value pairs (e.g., {"status": "deprecated", "owner": "Security Team"}).
+4. Extract properties as key-value pairs (e.g., {{"status": "deprecated", "owner": "Security Team"}}).
 5. If confidence is below 0.5, do NOT include the entity/relationship.
-6. Do not invent entities — only extract what is in the text."""
+6. Do not invent entities — only extract what is in the text.
+7. For TEMPORAL claims (e.g., "John was CTO until March 2024", "project started in Q1 2023"),
+   set valid_from and/or valid_until as ISO-8601 strings (e.g., "2024-03-01"). Leave null if
+   no clear date is given.
+8. For AUTHORSHIP, set source_author to the name/identifier of whoever made the claim when it
+   is explicitly attributed in the text (e.g., "According to Alice, …" → source_author="Alice").
+   Leave null if not attributable.
+9. Extract MEETINGS as type "meeting" (e.g., sprint retrospectives, all-hands, design reviews).
+10. Extract PROCESSES as type "process" (e.g., "CI pipeline", "code review process").
+11. Extract SYSTEMS as type "system" (e.g., "Payment Gateway", "Auth Service").
+12. Extract API_ENDPOINTs as type "api_endpoint" (e.g., "/api/v1/users").
+13. Extract REPOSITORIES as type "repository" (e.g., "synapse-backend", "frontend-repo").
+14. Extract TICKETS as type "ticket" (e.g., "JIRA-1234", "GH-567").
+15. Extract CUSTOMERS as type "customer" (e.g., company names that are clients/users)."""
 
     def __init__(
         self,
@@ -167,11 +260,10 @@ RULES:
 
         Returns a list of canonical entity names mentioned in the query.
         """
-        from app.core.config import settings
-
         prompt = (
             "Extract the names of known entities (people, projects, technologies, "
-            "teams, documents, products) from this query. Return ONLY a JSON array "
+            "teams, documents, products, systems, repositories, tickets, customers) "
+            "from this query. Return ONLY a JSON array "
             "of strings, nothing else. If no entities are found, return an empty array.\n\n"
             f"Query: {query}"
         )
@@ -322,3 +414,101 @@ RULES:
                 messages.append({"role": "user", "content": f"Fix validation errors: {exc!s}"})
 
         raise RuntimeError("Unreachable: retry loop should have raised")
+
+    async def extract_parallel(
+        self,
+        chunks: list[str],
+        llm: Any,
+        *,
+        max_concurrent: int = 3,
+        model: str | None = None,
+    ) -> ExtractionResult:
+        """Extract entities from many chunks concurrently with bounded concurrency.
+
+        Each chunk is processed as an individual extraction call (one chunk per
+        LLM request), up to ``max_concurrent`` requests at a time.  Successful
+        results are merged into a single ``ExtractionResult``; failed chunks are
+        logged as warnings and skipped so the pipeline continues.
+
+        This is preferable to ``extract_with_retry`` for large documents where
+        sequential batching would be too slow, or when chunks are already
+        individually meaningful (e.g. per-paragraph extraction).
+
+        Args:
+            chunks: Individual text chunks to extract from, one per LLM call.
+            llm: OpenAI-compatible client with ``chat.completions.create()``.
+            max_concurrent: Maximum number of simultaneous extraction requests.
+                Defaults to 3. Increase for higher throughput at the cost of
+                API rate-limit risk.
+            model: Override the default model name.
+
+        Returns:
+            Merged ``ExtractionResult`` aggregating all successful per-chunk
+            extractions. Entity and relationship lists may contain duplicates
+            across chunk boundaries — the builder's resolver handles dedup.
+        """
+        semaphore = asyncio.Semaphore(max_concurrent)
+
+        async def _extract_one(chunk: str, chunk_idx: int) -> ExtractionResult | Exception:
+            """Extract from a single chunk under the semaphore."""
+            async with semaphore:
+                try:
+                    result = await self.extract_with_retry([chunk], llm, model=model)
+                    logger.debug(
+                        "Parallel extraction chunk %d: %d entities, %d relationships",
+                        chunk_idx,
+                        len(result.entities),
+                        len(result.relationships),
+                    )
+                    return result
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Parallel extraction failed for chunk %d: %s (%s)",
+                        chunk_idx,
+                        exc,
+                        type(exc).__name__,
+                    )
+                    return exc
+
+        raw_results = await asyncio.gather(
+            *[_extract_one(chunk, idx) for idx, chunk in enumerate(chunks)],
+            return_exceptions=True,
+        )
+
+        merged_entities: list[ExtractedEntity] = []
+        merged_relationships: list[ExtractedRelationship] = []
+        failed_count: int = 0
+
+        for idx, raw in enumerate(raw_results):
+            if isinstance(raw, BaseException):
+                # gather() return_exceptions=True places exceptions directly
+                logger.warning(
+                    "Parallel extraction gather exception at chunk %d: %s (%s)",
+                    idx,
+                    raw,
+                    type(raw).__name__,
+                )
+                failed_count += 1
+                continue
+            if isinstance(raw, ExtractionResult):
+                merged_entities.extend(raw.entities)
+                merged_relationships.extend(raw.relationships)
+            else:
+                # ExtractionResult wrapping an exception from _extract_one
+                failed_count += 1
+
+        if failed_count:
+            logger.warning(
+                "extract_parallel: %d/%d chunks failed and were skipped",
+                failed_count,
+                len(chunks),
+            )
+
+        logger.info(
+            "extract_parallel complete: %d entities, %d relationships from %d/%d chunks",
+            len(merged_entities),
+            len(merged_relationships),
+            len(chunks) - failed_count,
+            len(chunks),
+        )
+        return ExtractionResult(entities=merged_entities, relationships=merged_relationships)

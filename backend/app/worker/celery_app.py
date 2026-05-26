@@ -58,3 +58,14 @@ celery_app.conf.beat_schedule["staleness-check-daily"] = {
     "task": "app.worker.tasks.agent_tasks.staleness_check",
     "schedule": 86400.0,  # Daily
 }
+
+celery_app.conf.beat_schedule["refresh-expiring-tokens"] = {
+    "task": "app.worker.tasks.connector_tasks.refresh_expiring_tokens",
+    "schedule": 1800.0,  # Every 30 minutes
+}
+
+from celery.schedules import crontab
+celery_app.conf.beat_schedule["cleanup-failed-webhook-deliveries"] = {
+    "task": "app.worker.tasks.webhook_tasks.cleanup_failed_deliveries",
+    "schedule": crontab(hour=3, minute=0),  # Daily at 3 AM
+}

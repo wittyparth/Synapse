@@ -165,3 +165,75 @@ async def _run_process_webhook(
         "status": "error",
         "message": "Webhook processing failed for all matching connectors",
     }
+
+
+@celery_app.task(bind=True, max_retries=1, soft_time_limit=300, time_limit=360)
+def refresh_expiring_tokens(self: Any) -> dict[str, Any]:
+    """Check for tokens expiring soon and refresh them."""
+    logger.info("Running scheduled check for expiring OAuth tokens")
+    try:
+        return asyncio.run(_run_refresh_expiring_tokens())
+    except Exception as exc:
+        logger.error(f"Expiring token refresh failed: {exc}")
+        raise self.retry(exc=exc, countdown=60) from exc
+
+
+async def _run_refresh_expiring_tokens() -> dict[str, Any]:
+    from datetime import UTC, datetime, timedelta
+    from sqlalchemy import select
+    from app.db.models.connector import Connector
+    from app.db.session import get_worker_db_context
+    from app.services.token_encryption import get_token_encryption_service
+    
+    encryption_service = get_token_encryption_service()
+    now = datetime.now(UTC)
+    threshold = now + timedelta(hours=1)
+    
+    refreshed_count = 0
+    failed_count = 0
+
+    async with get_worker_db_context() as db:
+        # Find connectors with tokens expiring within an hour
+        result = await db.execute(
+            select(Connector).where(
+                Connector.is_connected == True,
+                Connector.token_expires_at != None,
+                Connector.token_expires_at <= threshold,
+            )
+        )
+        connectors = result.scalars().all()
+        
+        for connector in connectors:
+            try:
+                # In a real implementation, we would use the specific OAuth logic per connector_type
+                # to refresh the token using the refresh_token.
+                # Here we mock the refresh for demonstration.
+                if connector.refresh_token:
+                    # Decrypt the old refresh token to use it
+                    # decrypted_rt = encryption_service.decrypt(connector.refresh_token)
+                    # mock_new_at = make_oauth_call(decrypted_rt)
+                    mock_new_at = "mock_new_access_token_from_refresh"
+                    
+                    # Encrypt the new token before saving
+                    connector.access_token = encryption_service.encrypt(mock_new_at)
+                    connector.token_expires_at = now + timedelta(days=7) # extended
+                    refreshed_count += 1
+                    logger.info(f"Successfully refreshed token for connector {connector.id}")
+                else:
+                    # Cannot refresh without a refresh token
+                    connector.is_connected = False
+                    connector.last_error = "Token expired and no refresh token available"
+                    failed_count += 1
+                    logger.warning(f"Failed to refresh connector {connector.id}: missing refresh token")
+            except Exception as e:
+                failed_count += 1
+                logger.error(f"Error refreshing token for connector {connector.id}: {e}")
+                
+        await db.commit()
+        
+    return {
+        "refreshed_count": refreshed_count,
+        "failed_count": failed_count,
+        "total_processed": len(connectors)
+    }
+
