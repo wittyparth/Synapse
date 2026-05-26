@@ -90,8 +90,16 @@ EMBEDDING_DIMENSIONS: dict[str, int] = {
     "voyage-3": 1024,
     "voyage-3-lite": 512,
     "voyage-code-3": 1024,
-    # Google Gemini
-    "gemini-embedding-exp-03-07": 3072,
+    # Google Gemini (all output 3072d)
+    "gemini-embedding-001": 3072,
+    "gemini-embedding-2-preview": 3072,
+    "gemini-embedding-2": 3072,
+    # Ollama / local models
+    "qwen3-embedding": 1024,
+    "nomic-embed-text": 768,
+    "mxbai-embed-large": 1024,
+    "snowflake-arctic-embed": 1024,
+    "all-minilm": 384,
     # SentenceTransformers (local)
     "all-MiniLM-L6-v2": 384,
     "all-mpnet-base-v2": 768,
@@ -104,8 +112,9 @@ EMBEDDING_DIMENSIONS: dict[str, int] = {
 class EmbeddingsConfig(BaseModel):
     """Embeddings configuration. Dimension is auto-derived from model name."""
 
-    model: str = "text-embedding-3-small"
-    dim: int = 1536
+    provider: str = "gemini"  # openai, gemini, ollama
+    model: str = "gemini-embedding-2"
+    dim: int = 3072
 
     @model_validator(mode="after")
     def set_dim_from_model(self) -> "EmbeddingsConfig":
@@ -114,10 +123,32 @@ class EmbeddingsConfig(BaseModel):
         return self
 
 
+CROSS_ENCODER_MODELS: dict[str, int] = {
+    "BAAI/bge-reranker-v2-m3": 1024,
+    "BAAI/bge-reranker-v2-gemma": 8192,
+    "BAAI/bge-reranker-v2-minicpm-layerwise": 512,
+    "BAAI/bge-reranker-large": 512,
+    "BAAI/bge-reranker-base": 512,
+    "cross-encoder/ms-marco-MiniLM-L-6-v2": 512,
+    "cross-encoder/ms-marco-MiniLM-L-12-v2": 512,
+    "cross-encoder/ms-marco-TinyBERT-L-6": 512,
+}
+
+
 class RerankerConfig(BaseModel):
     """Reranker configuration."""
 
-    model: str = "cohere"
+    provider: str = "cross-encoder"  # cohere or cross-encoder
+    model: str = "BAAI/bge-reranker-v2-m3"
+
+    @model_validator(mode="after")
+    def validate_defaults(self) -> "RerankerConfig":
+        if self.provider == "cross-encoder" and not self.model.startswith("BAAI/") and not self.model.startswith("cross-encoder/"):
+            raise ValueError(
+                f"Unknown cross-encoder model: {self.model}. "
+                f"Available: {', '.join(sorted(CROSS_ENCODER_MODELS))}"
+            )
+        return self
 
 
 class DocumentParser(BaseModel):
