@@ -38,7 +38,7 @@ services:
       redis:
         condition: service_healthy
       qdrant:
-        condition: service_healthy
+        condition: service_started
     restart: unless-stopped
     labels:
       - "prometheus.scrape=true"
@@ -91,11 +91,6 @@ services:
       - qdrant_data:/qdrant/storage
     networks:
       - backend
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:6333/healthz"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
     restart: unless-stopped
   celery_worker:
     image: synapse_backend:dev
