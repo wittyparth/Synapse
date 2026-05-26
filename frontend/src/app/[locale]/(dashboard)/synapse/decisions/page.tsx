@@ -1,144 +1,133 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Badge,
-  Input,
-  Skeleton,
-} from "@/components/ui";
-import { apiClient } from "@/lib/api-client";
-import { GitBranch, Plus, Search, Calendar } from "lucide-react";
+import { useState, useDeferredValue } from "react";
 import Link from "next/link";
+import { PageHeader } from "@/components/synapse/shared/page-header";
+import { FilterBar } from "@/components/synapse/shared/filter-bar";
+import { ErrorState } from "@/components/synapse/shared/error-state";
+import { DecisionCard } from "@/components/synapse/decisions";
+import { useDecisionsList, useSearchDecisions } from "@/hooks/synapse";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Plus, Search, GitBranch, RefreshCw } from "lucide-react";
 import { ROUTES } from "@/lib/constants";
-import type { DecisionListItem } from "@/lib/api";
-import { Button } from "@/components/ui";
-
-function DecisionCard({ decision }: { decision: DecisionListItem }) {
-  return (
-    <Card className="transition-colors hover:bg-accent/50 cursor-pointer">
-      <CardHeader className="pb-2">
-        <div className="flex items-start justify-between gap-2">
-          <CardTitle className="text-sm font-medium">{decision.title}</CardTitle>
-          <Badge variant="outline" className="shrink-0 text-xs">
-            {decision.decision_type ?? "General"}
-          </Badge>
-        </div>
-        <CardDescription className="text-xs text-muted-foreground">
-          {decision.status}
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="flex items-center text-xs text-muted-foreground">
-          {decision.decided_at && (
-            <div className="flex items-center gap-1">
-              <Calendar className="h-3 w-3" />
-              {new Date(decision.decided_at).toLocaleDateString()}
-            </div>
-          )}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
 
 export default function DecisionsPage() {
-  const [decisions, setDecisions] = useState<DecisionListItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearch = useDeferredValue(searchQuery);
 
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const result = await apiClient.get<DecisionListItem[]>("/v1/decisions");
-        setDecisions(result);
-      } catch {
-        // noop
-      } finally {
-        setLoading(false);
-      }
-    };
-    load();
-  }, []);
+  // Fetch all decisions
+  const { data: decisionsList, isLoading: isListLoading, isError: isListError, error: listError, refetch } = useDecisionsList();
 
-  const filtered = decisions.filter((d) => {
-    if (!searchQuery) return true;
-    const q = searchQuery.toLowerCase();
-    return d.title.toLowerCase().includes(q);
-  });
+  // Search query if active
+  const { data: searchResults, isLoading: isSearchLoading } = useSearchDecisions(
+    deferredSearch ? { q: deferredSearch } : undefined
+  );
 
-  if (loading) {
-    return (
-      <div className="space-y-6">
-        <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-bold">Decisions</h1>
-        </div>
-        <div className="space-y-3">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <Card key={i}>
-              <CardHeader>
-                <Skeleton className="h-4 w-48" />
-                <Skeleton className="h-3 w-64" />
-              </CardHeader>
-            </Card>
-          ))}
-        </div>
-      </div>
-    );
+  const isLoading = isListLoading || (!!deferredSearch && isSearchLoading);
+
+  // Handle items
+  let list = decisionsList || [];
+  if (deferredSearch && searchResults) {
+    list = searchResults.items || [];
   }
 
-  return (
-    <div className="space-y-6 pb-8">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">Decisions</h1>
-          <p className="text-sm text-muted-foreground">
-            {decisions.length} decision{decisions.length !== 1 ? "s" : ""} recorded
-          </p>
-        </div>
-        <Link href={ROUTES.SYNAPSE_DECISIONS + "/new"}>
-          <Button>
-            <Plus className="mr-2 h-4 w-4" />
-            New Decision
-          </Button>
-        </Link>
-      </div>
+  // Filter items
+  const filteredDecisions = list.filter((decision) => {
+    if (filter === "all") return true;
+    return decision.status?.toLowerCase() === filter;
+  });
 
-      <div className="relative max-w-sm">
-        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+  // Calculate status counts
+  const allCount = list.length;
+  const activeCount = list.filter((d) => d.status?.toLowerCase() === "active" || d.status?.toLowerCase() === "decided").length;
+  const proposedCount = list.filter((d) => d.status?.toLowerCase() === "proposed" || d.status?.toLowerCase() === "draft").length;
+  const supersededCount = list.filter((d) => d.status?.toLowerCase() === "superseded" || d.status?.toLowerCase() === "rejected").length;
+
+  const tabs = [
+    { id: "all", label: "All Decisions", count: allCount },
+    { id: "active", label: "Active", count: activeCount },
+    { id: "proposed", label: "Proposed / Draft", count: proposedCount },
+    { id: "superseded", label: "Superseded", count: supersededCount },
+  ];
+
+  return (
+    <div className="space-y-6 pb-8 select-none">
+      <PageHeader
+        title="Architecture Decisions"
+        subtitle="Capture, compare, and catalog software architecture details and choices (ADRs) systematically."
+        action={
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => refetch()} className="h-8.5 gap-1.5">
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Refresh</span>
+            </Button>
+            <Button size="sm" asChild className="h-8.5 gap-1.5 bg-brand text-brand-foreground">
+              <Link href={ROUTES.SYNAPSE_DECISIONS + "/new"}>
+                <Plus className="h-4 w-4" />
+                <span>New Decision</span>
+              </Link>
+            </Button>
+          </div>
+        }
+      />
+
+      {/* Search Input */}
+      <div className="relative max-w-md animate-fade-in-up">
+        <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search decisions..."
-          className="pl-9"
+          placeholder="Search by decision title, keyword, or tags..."
+          className="pl-10 h-10 border-zinc-200 dark:border-zinc-800"
         />
       </div>
 
-      {filtered.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12">
-            <GitBranch className="h-12 w-12 text-muted-foreground mb-4" />
-            <p className="text-lg font-medium mb-1">
-              {searchQuery ? "No matching decisions" : "No decisions recorded"}
-            </p>
-            <p className="text-sm text-muted-foreground">
-              {searchQuery
-                ? "Try a different search term"
-                : "Record your first architectural decision"}
-            </p>
-          </CardContent>
-        </Card>
-      ) : (
+      {/* Tabs Filter */}
+      <FilterBar tabs={tabs} activeTabId={filter} onTabChange={setFilter} className="mb-4" />
+
+      {isListError ? (
+        <ErrorState
+          title="Could not load decisions"
+          message={listError?.message || "Ensure your backend is running."}
+          onRetry={() => refetch()}
+        />
+      ) : isLoading ? (
         <div className="space-y-3">
-          {filtered
-            .sort(
-              (a, b) =>
-                new Date(b.decided_at ?? 0).getTime() - new Date(a.decided_at ?? 0).getTime(),
-            )
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="h-20 border rounded-lg p-5 flex items-center justify-between">
+              <div className="space-y-2">
+                <Skeleton className="h-4.5 w-48" />
+                <Skeleton className="h-3.5 w-32" />
+              </div>
+              <Skeleton className="h-6 w-16" />
+            </div>
+          ))}
+        </div>
+      ) : filteredDecisions.length === 0 ? (
+        <div className="flex flex-col items-center justify-center p-12 border border-dashed rounded-lg bg-card/20 text-center animate-fade-in-up">
+          <GitBranch className="h-10 w-10 text-muted-foreground mb-3" />
+          <h3 className="text-sm font-semibold text-foreground mb-1">No decisions recorded</h3>
+          <p className="text-xs text-muted-foreground max-w-xs mb-4">
+            {searchQuery
+              ? "Try adjusting your search query or filters."
+              : "Capture architectural decisions to maintain visual alignment across your team."}
+          </p>
+          {!searchQuery && (
+            <Button size="sm" asChild className="h-9 gap-1.5 bg-brand text-brand-foreground">
+              <Link href={ROUTES.SYNAPSE_DECISIONS + "/new"}>
+                <Plus className="h-4 w-4" />
+                <span>Create ADR Record</span>
+              </Link>
+            </Button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3 animate-fade-in-up">
+          {filteredDecisions
+            .sort((a, b) => new Date(b.decided_at ?? 0).getTime() - new Date(a.decided_at ?? 0).getTime())
             .map((decision) => (
               <DecisionCard key={decision.id} decision={decision} />
             ))}

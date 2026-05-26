@@ -42,6 +42,39 @@ async function handleRequest(request: NextRequest, method: string) {
       body = await request.text();
     }
 
+    const BACKEND_URL = process.env.BACKEND_URL || "http://localhost:8000";
+    const isStream = url.pathname.includes("/stream") || request.headers.get("accept") === "text/event-stream";
+
+    if (isStream) {
+      const backendUrl = `${BACKEND_URL}${backendPath}`;
+      const response = await fetch(backendUrl, {
+        method,
+        headers,
+        body: body || undefined,
+      });
+
+      if (!response.ok) {
+        let errorData;
+        try {
+          errorData = await response.json();
+        } catch {
+          errorData = null;
+        }
+        return NextResponse.json(
+          { detail: errorData?.detail || "Streaming request failed" },
+          { status: response.status },
+        );
+      }
+
+      return new Response(response.body, {
+        headers: {
+          "Content-Type": response.headers.get("content-type") || "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          "Connection": "keep-alive",
+        },
+      });
+    }
+
     const data = await backendFetch(backendPath, {
       method,
       headers,

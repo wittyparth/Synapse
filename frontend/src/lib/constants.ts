@@ -37,6 +37,12 @@ export const ROUTES = {
   SYNAPSE_SEARCH: "/synapse/search",
   SYNAPSE_ANALYTICS: "/synapse/analytics",
   SYNAPSE_ONBOARDING: "/synapse/onboarding",
+  SYNAPSE_STALENESS: "/synapse/staleness",
+  SYNAPSE_DOCUMENTS: "/synapse/documents",
+  SYNAPSE_WEBHOOKS: "/synapse/webhooks",
+  SYNAPSE_CONVERSATIONS: "/synapse/conversations",
+  SYNAPSE_SETTINGS: "/synapse/settings",
+  SYNAPSE_ADMIN: "/synapse/admin",
 } as const;
 
 const DEFAULT_BACKEND_URL = "http://localhost:8000";

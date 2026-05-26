@@ -2,122 +2,47 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { PageHeader } from "@/components/synapse/shared/page-header";
+import { ErrorState } from "@/components/synapse/shared/error-state";
+import { ConnectorCard, SyncHistoryDrawer, ConnectorHealthSummary } from "@/components/synapse/connectors";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Badge,
-  Skeleton,
-} from "@/components/ui";
-import { Button } from "@/components/ui";
-import { apiClient } from "@/lib/api-client";
+  useConnectorsList,
+  useSyncConnector,
+  useDisconnectConnector,
+  useDeleteConnector,
+} from "@/hooks/synapse";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Plus, RefreshCw, Cable, AlertCircle } from "lucide-react";
 import { ROUTES } from "@/lib/constants";
-import { Cable, Plus, RefreshCw, CheckCircle2, XCircle, Clock } from "lucide-react";
-import type { ConnectorRead } from "@/lib/api";
-
-const connectorLabels: Record<string, string> = {
-  notion: "Notion",
-  confluence: "Confluence",
-  slack: "Slack",
-  github: "GitHub",
-  jira: "Jira",
-  google_drive: "Google Drive",
-};
-
-const connectorIcons: Record<string, string> = {
-  notion: "📝",
-  confluence: "📄",
-  slack: "💬",
-  github: "🐙",
-  jira: "🎯",
-  google_drive: "📁",
-};
-
-function statusBadge(connector: ConnectorRead) {
-  if (connector.is_connected) {
-    return (
-      <Badge variant="outline" className="gap-1 border-green-500/30 text-green-600 bg-green-50 dark:bg-green-950/20 dark:text-green-400">
-        <CheckCircle2 className="h-3 w-3" />
-        Connected
-      </Badge>
-    );
-  }
-  if (connector.last_error) {
-    return (
-      <Badge variant="outline" className="gap-1 border-red-500/30 text-red-600 bg-red-50 dark:bg-red-950/20 dark:text-red-400">
-        <XCircle className="h-3 w-3" />
-        Error
-      </Badge>
-    );
-  }
-  return (
-    <Badge variant="outline" className="gap-1 border-yellow-500/30 text-yellow-600 bg-yellow-50 dark:bg-yellow-950/20 dark:text-yellow-400">
-      <Clock className="h-3 w-3" />
-      Disconnected
-    </Badge>
-  );
-}
-
-function SyncButton({ connectorId }: { connectorId: string }) {
-  const [syncing, setSyncing] = useState(false);
-
-  const handleSync = async () => {
-    setSyncing(true);
-    try {
-      await apiClient.post(`/v1/connectors/${connectorId}/sync`);
-    } catch {
-      // silently fail
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      onClick={handleSync}
-      disabled={syncing}
-      className="text-xs"
-    >
-      <RefreshCw className={`mr-1 h-3 w-3 ${syncing ? "animate-spin" : ""}`} />
-      {syncing ? "Syncing..." : "Sync Now"}
-    </Button>
-  );
-}
+import { toast } from "sonner";
+import { apiClient } from "@/lib/api-client";
+import { useQueryClient } from "@tanstack/react-query";
 
 export default function ConnectorsPage() {
-  const [connectors, setConnectors] = useState<ConnectorRead[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const { data: connectors, isLoading, isError, error, refetch } = useConnectorsList();
+  
+  const syncMutation = useSyncConnector();
+  const disconnectMutation = useDisconnectConnector();
+  const deleteMutation = useDeleteConnector();
+
+  const [historyConnectorId, setHistoryConnectorId] = useState<string | null>(null);
   const [oauthMessage, setOauthMessage] = useState<string | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
 
+  // Handle OAuth callback
   useEffect(() => {
-    const load = async () => {
-      try {
-        const result = await apiClient.get<ConnectorRead[]>("/v1/connectors");
-        setConnectors(result);
-      } catch {
-        // noop
-      } finally {
-        setLoading(false);
-      }
-    };
-    load();
-  }, []);
-
-  // Handle OAuth callback: providers redirect back here with ?code=xxx
-  useEffect(() => {
+    if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const code = params.get("code");
     const connectorId = sessionStorage.getItem("pending_connector_id");
 
     if (code && connectorId) {
       sessionStorage.removeItem("pending_connector_id");
-      setOauthMessage("Completing authorization...");
-
+      setOauthMessage("Completing integration authorization...");
+      
       const redirectUri = `${window.location.origin}/synapse/connectors`;
 
       apiClient
@@ -126,124 +51,146 @@ export default function ConnectorsPage() {
           redirect_uri: redirectUri,
         })
         .then(() => {
-          setOauthMessage("Connected successfully!");
-          apiClient.get<ConnectorRead[]>("/v1/connectors").then(setConnectors);
+          setOauthMessage(null);
+          toast.success("Connector connected successfully!");
+          queryClient.invalidateQueries({ queryKey: ["connectors"] });
           window.history.replaceState({}, "", window.location.pathname);
         })
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : "Authorization failed";
+        .catch((err: any) => {
+          setOauthMessage(null);
+          const msg = err.message || "Authorization failed";
           setOauthError(msg);
+          toast.error(msg);
           window.history.replaceState({}, "", window.location.pathname);
         });
     }
-  }, []);
+  }, [queryClient]);
 
-  const connectedCount = connectors.filter((c) => c.is_connected).length;
+  const handleSync = (id: string) => {
+    syncMutation.mutate(id, {
+      onSuccess: () => {
+        refetch();
+      },
+    });
+  };
 
-  if (loading) {
-    return (
-      <div className="space-y-6">
-        <div className="flex items-center justify-between">
-          <h1 className="text-2xl font-bold">Connectors</h1>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <Card key={i}>
-              <CardHeader>
-                <Skeleton className="h-5 w-32" />
-                <Skeleton className="h-4 w-24" />
-              </CardHeader>
-              <CardContent>
-                <Skeleton className="h-4 w-full" />
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      </div>
-    );
-  }
+  const handleDisconnect = (id: string) => {
+    disconnectMutation.mutate(id, {
+      onSuccess: () => {
+        refetch();
+      },
+    });
+  };
+
+  const handleDelete = (id: string) => {
+    if (confirm("Are you sure you want to delete this connector configuration?")) {
+      deleteMutation.mutate(id, {
+        onSuccess: () => {
+          refetch();
+        },
+      });
+    }
+  };
+
+  const list = connectors || [];
 
   return (
-    <div className="space-y-6 pb-8">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">Connectors</h1>
-          <p className="text-sm text-muted-foreground">
-            {connectedCount} of {connectors.length} connected
-          </p>
-        </div>
-        <Link href={ROUTES.SYNAPSE_CONNECTORS + "/connect"}>
-          <Button>
-            <Plus className="mr-2 h-4 w-4" />
-            Add Connector
-          </Button>
-        </Link>
-      </div>
+    <div className="space-y-6 pb-8 select-none">
+      <PageHeader
+        title="Knowledge Connectors"
+        subtitle="Ingest organization knowledge from external tools like GitHub, Slack, Notion, and Jira."
+        action={
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => refetch()} className="h-8.5 gap-1.5">
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Refresh</span>
+            </Button>
+            <Button size="sm" asChild className="h-8.5 gap-1.5 bg-brand text-brand-foreground">
+              <Link href={ROUTES.SYNAPSE_CONNECTORS + "/connect"}>
+                <Plus className="h-4 w-4" />
+                <span>Add Connector</span>
+              </Link>
+            </Button>
+          </div>
+        }
+      />
 
       {oauthMessage && (
-        <div className="rounded-lg border border-green-500/30 bg-green-50 dark:bg-green-950/20 p-3 text-sm text-green-700 dark:text-green-400">
-          {oauthMessage}
+        <div className="flex items-center gap-2 rounded-lg border border-green-500/30 bg-green-50 dark:bg-green-950/20 p-3.5 text-xs font-semibold text-green-700 dark:text-green-400 animate-pulse-dot">
+          <span>{oauthMessage}</span>
         </div>
       )}
       {oauthError && (
-        <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          {oauthError}
+        <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/5 p-3.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{oauthError}</span>
         </div>
       )}
 
-      {connectors.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12">
-            <Cable className="h-12 w-12 text-muted-foreground mb-4" />
-            <p className="text-lg font-medium mb-1">No connectors configured</p>
-            <p className="text-sm text-muted-foreground mb-4">
-              Connect your tools to ingest knowledge
-            </p>
-            <Link href={ROUTES.SYNAPSE_CONNECTORS + "/connect"}>
-              <Button>
-                <Plus className="mr-2 h-4 w-4" />
-                Add Connector
-              </Button>
-            </Link>
-          </CardContent>
-        </Card>
-      ) : (
+      {/* Health Overview Banner */}
+      {list.length > 0 && <ConnectorHealthSummary connectors={list} />}
+
+      {isError ? (
+        <ErrorState
+          title="Failed to load connectors"
+          message={error?.message || "Verify the FastAPI server is running."}
+          onRetry={() => refetch()}
+        />
+      ) : isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {connectors.map((connector) => (
-            <Card key={connector.id} className="flex flex-col">
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xl">
-                      {connectorIcons[connector.connector_type] || "🔌"}
-                    </span>
-                    <CardTitle className="text-base">
-                      {connectorLabels[connector.connector_type] || connector.display_name || connector.connector_type}
-                    </CardTitle>
-                  </div>
-                  {statusBadge(connector)}
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Card key={i} className="h-[180px] p-5 flex flex-col justify-between">
+              <div className="flex items-center gap-3">
+                <Skeleton className="h-10 w-10 rounded-lg" />
+                <div className="space-y-1.5">
+                  <Skeleton className="h-4 w-24" />
+                  <Skeleton className="h-3 w-16" />
                 </div>
-                <CardDescription className="text-xs truncate">
-                  {connector.display_name || connector.connector_type}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex-1 flex flex-col justify-end gap-2">
-                {connector.last_sync_at && (
-                  <p className="text-xs text-muted-foreground">
-                    Last sync: {new Date(connector.last_sync_at).toLocaleDateString()}
-                    {connector.last_sync_status === "failed" && (
-                      <span className="text-destructive"> (failed)</span>
-                    )}
-                  </p>
-                )}
-                <div className="flex gap-2">
-                  {connector.is_connected && <SyncButton connectorId={connector.id} />}
-                </div>
-              </CardContent>
+              </div>
+              <Skeleton className="h-3.5 w-full" />
+              <div className="flex gap-2">
+                <Skeleton className="h-7 w-20" />
+                <Skeleton className="h-7 w-12" />
+              </div>
             </Card>
           ))}
         </div>
+      ) : list.length === 0 ? (
+        <div className="flex flex-col items-center justify-center p-12 border border-dashed rounded-lg bg-card/20 text-center animate-fade-in-up">
+          <Cable className="h-10 w-10 text-muted-foreground mb-3" />
+          <h3 className="text-sm font-semibold text-foreground mb-1">No connectors configured</h3>
+          <p className="text-xs text-muted-foreground max-w-xs mb-4">
+            Connect your tools to start syncing documents to your organization's semantic search index.
+          </p>
+          <Button size="sm" asChild className="h-9 gap-1.5 bg-brand text-brand-foreground">
+            <Link href={ROUTES.SYNAPSE_CONNECTORS + "/connect"}>
+              <Plus className="h-4 w-4" />
+              <span>Configure Connector</span>
+            </Link>
+          </Button>
+        </div>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {list.map((connector: any) => (
+            <ConnectorCard
+              key={connector.id}
+              connector={connector}
+              onSync={handleSync}
+              onDisconnect={handleDisconnect}
+              onDelete={handleDelete}
+              onShowHistory={(id) => setHistoryConnectorId(id)}
+              isSyncing={syncMutation.isPending && syncMutation.variables === connector.id}
+            />
+          ))}
+        </div>
       )}
+
+      {/* Sync history details side drawer */}
+      <SyncHistoryDrawer
+        connectorId={historyConnectorId}
+        isOpen={!!historyConnectorId}
+        onClose={() => setHistoryConnectorId(null)}
+      />
     </div>
   );
 }

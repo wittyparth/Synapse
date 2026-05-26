@@ -162,7 +162,7 @@ test.describe("Conversation Persistence", () => {
     await page.goto("/chat");
 
     // Should have some way to view conversation history
-    const conversationList = page
+    await page
       .getByRole("list")
       .or(page.locator("[data-testid='conversation-list']"));
     // List may or may not be visible depending on UI

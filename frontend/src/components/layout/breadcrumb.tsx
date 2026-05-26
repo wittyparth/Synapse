@@ -13,6 +13,12 @@ const ROUTE_LABELS: Record<string, string> = {
   [ROUTES.SYNAPSE_CONNECTORS]: "Connectors",
   [ROUTES.SYNAPSE_ANALYTICS]: "Analytics",
   [ROUTES.SYNAPSE_ONBOARDING]: "Onboarding",
+  [ROUTES.SYNAPSE_STALENESS]: "Staleness Review",
+  [ROUTES.SYNAPSE_DOCUMENTS]: "Documents",
+  [ROUTES.SYNAPSE_WEBHOOKS]: "Webhooks",
+  [ROUTES.SYNAPSE_CONVERSATIONS]: "Conversations",
+  [ROUTES.SYNAPSE_SETTINGS]: "Settings",
+  [ROUTES.SYNAPSE_ADMIN]: "Admin Panel",
 };
 
 export function Breadcrumb() {
@@ -33,7 +39,7 @@ export function Breadcrumb() {
   });
 
   return (
-    <nav aria-label="Breadcrumb" className="mb-4 flex items-center gap-1 text-sm">
+    <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-sm">
       {crumbs.map((crumb, i) => (
         <span key={crumb.path} className="flex items-center gap-1">
           {i > 0 && <ChevronRight className="text-muted-foreground h-3 w-3" />}

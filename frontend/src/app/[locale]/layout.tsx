@@ -3,6 +3,7 @@ import { getMessages } from "next-intl/server";
 import { notFound } from "next/navigation";
 import { Providers } from "../providers";
 import { locales, type Locale } from "@/i18n";
+import { CommandMenu } from "@/components/global/command-menu";
 
 export function generateStaticParams() {
   return locales.map((locale) => ({ locale }));
@@ -27,7 +28,10 @@ export default async function LocaleLayout({
 
   return (
     <Providers>
-      <NextIntlClientProvider messages={messages}>{children}</NextIntlClientProvider>
+      <NextIntlClientProvider messages={messages}>
+        {children}
+        <CommandMenu />
+      </NextIntlClientProvider>
     </Providers>
   );
 }

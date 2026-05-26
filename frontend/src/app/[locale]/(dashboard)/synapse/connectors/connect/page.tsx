@@ -1,27 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui";
-import { Button } from "@/components/ui";
+import { PageHeader } from "@/components/synapse/shared/page-header";
+import { ConnectorGrid } from "@/components/synapse/connectors";
 import { ROUTES } from "@/lib/constants";
 import { apiClient } from "@/lib/api-client";
-import { ArrowLeft, ExternalLink } from "lucide-react";
+import { ArrowLeft, AlertCircle } from "lucide-react";
 import Link from "next/link";
-
-const availableConnectors = [
-  { type: "notion", name: "Notion", description: "Workspaces, pages, and databases", icon: "📝" },
-  { type: "confluence", name: "Confluence", description: "Spaces and pages", icon: "📄" },
-  { type: "slack", name: "Slack", description: "Channels and messages", icon: "💬" },
-  { type: "github", name: "GitHub", description: "Issues, PRs, and discussions", icon: "🐙" },
-  { type: "jira", name: "Jira", description: "Projects and issues", icon: "🎯" },
-  { type: "google_drive", name: "Google Drive", description: "Docs, sheets, and files", icon: "📁" },
-];
+import { Button } from "@/components/ui/button";
 
 interface ConnectorRead {
   id: string;
@@ -49,76 +35,49 @@ export default function ConnectConnectorPage() {
       const redirectUri = `${window.location.origin}${ROUTES.SYNAPSE_CONNECTORS}`;
       const data = await apiClient.get<{ auth_url: string }>(
         `/v1/connectors/${connector.id}/auth-url`,
-        { params: { redirect_uri: redirectUri } },
+        { params: { redirect_uri: redirectUri } }
       );
 
-      // Step 3: Store connector ID so the callback page can use it
+      // Step 3: Store connector ID so callback page can complete auth
       sessionStorage.setItem("pending_connector_id", connector.id);
 
       // Step 4: Redirect to OAuth provider
       if (data.auth_url) {
         window.location.href = data.auth_url;
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Connection failed");
+    } catch (err: any) {
+      setError(err.message || "Connection failed. Please try again.");
       setConnecting(null);
     }
   };
 
   return (
-    <div className="space-y-6 pb-8">
-      <div className="flex items-center gap-4">
-        <Link
-          href={ROUTES.SYNAPSE_CONNECTORS}
-          className="text-muted-foreground hover:text-foreground transition-colors"
-        >
-          <ArrowLeft className="h-5 w-5" />
-        </Link>
-        <div>
-          <h1 className="text-2xl font-bold">Add Connector</h1>
-          <p className="text-sm text-muted-foreground">
-            Choose a source to connect
-          </p>
-        </div>
+    <div className="space-y-6 pb-8 select-none">
+      <div className="flex items-center gap-2">
+        <Button variant="ghost" size="icon" asChild className="h-8 w-8 hover:bg-secondary">
+          <Link href={ROUTES.SYNAPSE_CONNECTORS}>
+            <ArrowLeft className="h-4.5 w-4.5" />
+          </Link>
+        </Button>
+        <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+          Back to list
+        </span>
       </div>
 
+      <PageHeader
+        title="Add Connection"
+        subtitle="Integrate cloud platforms and files directly into your semantic graph database."
+      />
+
       {error && (
-        <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          {error}
+        <div className="flex items-center gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/5 p-3.5 text-xs font-semibold text-rose-600 dark:text-rose-400 animate-fade-in-up">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
         </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {availableConnectors.map((connector) => (
-          <Card key={connector.type} className="flex flex-col">
-            <CardHeader>
-              <div className="flex items-center gap-2">
-                <span className="text-2xl">{connector.icon}</span>
-                <div>
-                  <CardTitle className="text-base">{connector.name}</CardTitle>
-                  <CardDescription>{connector.description}</CardDescription>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="flex-1 flex flex-col justify-end">
-              <Button
-                onClick={() => handleConnect(connector.type)}
-                disabled={connecting === connector.type}
-                className="w-full"
-              >
-                {connecting === connector.type ? (
-                  "Connecting..."
-                ) : (
-                  <>
-                    <ExternalLink className="mr-2 h-4 w-4" />
-                    Connect
-                  </>
-                )}
-              </Button>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
+      {/* Grid of integrations */}
+      <ConnectorGrid onConnect={handleConnect} connectingType={connecting} />
     </div>
   );
 }

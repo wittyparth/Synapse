@@ -1,144 +1,146 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { PageHeader } from "@/components/synapse/shared/page-header";
+import { StatCard } from "@/components/synapse/shared/stat-card";
+import { ErrorState } from "@/components/synapse/shared/error-state";
+import { GapHeatmap, QueryLogTable } from "@/components/synapse/analytics";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Skeleton,
-} from "@/components/ui";
-import { apiClient } from "@/lib/api-client";
-import type { AnalyticsDashboard, KnowledgeGapsResponse } from "@/lib/api";
-import { FileText, BarChart3, GitBranch, AlertTriangle } from "lucide-react";
+  useAnalyticsDashboard,
+  useKnowledgeGaps,
+  useQueryLogs,
+} from "@/hooks/synapse";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { RefreshCw, BarChart3, GitBranch, MessageSquare, AlertTriangle } from "lucide-react";
+import React from "react";
 
 export default function AnalyticsPage() {
-  const [dashboard, setDashboard] = useState<AnalyticsDashboard | null>(null);
-  const [knowledgeGaps, setKnowledgeGaps] = useState<KnowledgeGapsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const {
+    data: dashboard,
+    isLoading: isDashLoading,
+    isError: isDashError,
+    error: dashError,
+    refetch: refetchDash,
+  } = useAnalyticsDashboard();
 
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const [dash, gaps] = await Promise.all([
-          apiClient.get<AnalyticsDashboard>("/v1/analytics/dashboard"),
-          apiClient.get<KnowledgeGapsResponse>("/v1/analytics/gaps"),
-        ]);
-        setDashboard(dash);
-        setKnowledgeGaps(gaps);
-      } catch {
-        // noop
-      } finally {
-        setLoading(false);
-      }
-    };
-    load();
-  }, []);
+  const {
+    data: gaps,
+    isLoading: isGapsLoading,
+    isError: isGapsError,
+    refetch: refetchGaps,
+  } = useKnowledgeGaps();
 
-  if (loading) {
+  const {
+    data: queryLogs,
+    isLoading: isLogsLoading,
+    isError: isLogsError,
+    refetch: refetchLogs,
+  } = useQueryLogs({ limit: 20 });
+
+  const handleRefresh = () => {
+    refetchDash();
+    refetchGaps();
+    refetchLogs();
+  };
+
+  const isLoading = isDashLoading || isGapsLoading || isLogsLoading;
+  const isError = isDashError || isGapsError || isLogsError;
+
+  if (isError) {
     return (
-      <div className="space-y-6">
-        <h1 className="text-2xl font-bold">Analytics</h1>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Card key={i}>
-              <CardHeader>
-                <Skeleton className="h-4 w-24" />
-              </CardHeader>
-              <CardContent>
-                <Skeleton className="h-8 w-16" />
-              </CardContent>
-            </Card>
-          ))}
-        </div>
+      <div className="space-y-6 pb-8 select-none">
+        <PageHeader title="Analytics Dashboard" subtitle="Knowledge coverage, usage, and gap telemetry." />
+        <ErrorState
+          title="Telemetry Connection Failed"
+          message={dashError?.message || "Ensure your backend analytics pipeline is active."}
+          onRetry={handleRefresh}
+        />
       </div>
     );
   }
 
+  const stats = dashboard || {
+    events_30d: 0,
+    total_decisions: 0,
+    queries_30d: 0,
+    queries_without_answers: 0,
+  };
+
   return (
-    <div className="space-y-6 pb-8">
-      <h1 className="text-2xl font-bold">Analytics</h1>
-      <p className="text-sm text-muted-foreground -mt-4">
-        Organization knowledge metrics and insights
-      </p>
+    <div className="space-y-6 pb-8 select-none">
+      <PageHeader
+        title="Analytics Dashboard"
+        subtitle="Understand system usage, gaps in documentation coverage, and index health stats."
+        action={
+          <Button variant="outline" size="sm" onClick={handleRefresh} className="h-8.5 gap-1.5">
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Refetch Data</span>
+          </Button>
+        }
+      />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">
-              Events (30d)
-            </CardTitle>
-            <BarChart3 className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <p className="text-2xl font-bold">{dashboard?.events_30d ?? 0}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">
-              Decisions
-            </CardTitle>
-            <GitBranch className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <p className="text-2xl font-bold">{dashboard?.total_decisions ?? 0}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">
-              Queries (30d)
-            </CardTitle>
-            <FileText className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <p className="text-2xl font-bold">{dashboard?.queries_30d ?? 0}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">
-              Unanswered
-            </CardTitle>
-            <AlertTriangle className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <p className="text-2xl font-bold">{dashboard?.queries_without_answers ?? 0}</p>
-          </CardContent>
-        </Card>
-      </div>
+      {isLoading ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="h-28 border rounded-lg p-5 flex flex-col justify-between">
+              <Skeleton className="h-4 w-20" />
+              <Skeleton className="h-8 w-12" />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 animate-fade-in-up">
+          <StatCard
+            title="Total Events (30d)"
+            value={stats.events_30d}
+            icon={<BarChart3 className="h-4 w-4 text-zinc-500" />}
+          />
+          <StatCard
+            title="Captured Decisions"
+            value={stats.total_decisions}
+            icon={<GitBranch className="h-4 w-4 text-zinc-500" />}
+          />
+          <StatCard
+            title="Total Searches (30d)"
+            value={stats.queries_30d}
+            icon={<MessageSquare className="h-4 w-4 text-zinc-500" />}
+          />
+          <StatCard
+            title="Queries Unresolved"
+            value={stats.queries_without_answers}
+            icon={<AlertTriangle className="h-4 w-4 text-rose-500 animate-pulse-dot" />}
+            glow={Number(stats.queries_without_answers) > 0}
+          />
+        </div>
+      )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-lg">Knowledge Gaps</CardTitle>
-          <CardDescription>
-            Topics with unanswered queries
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {knowledgeGaps && knowledgeGaps.knowledge_gaps.length > 0 ? (
-            <div className="space-y-3">
-              <p className="text-sm text-muted-foreground">
-                {knowledgeGaps.total_unanswered_queries} unanswered queries
-              </p>
-              {knowledgeGaps.knowledge_gaps.map((gap) => (
-                <div key={gap.topic} className="flex items-center justify-between">
-                  <span className="text-sm font-medium">{gap.topic}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {gap.frequency}×
-                  </span>
-                </div>
-              ))}
+      <div className="grid gap-6 grid-cols-1 lg:grid-cols-12">
+        <div className="lg:col-span-5">
+          {isGapsLoading ? (
+            <div className="h-[300px] border rounded-lg p-5 space-y-4">
+              <Skeleton className="h-4 w-1/3" />
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-8 w-full" />
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground py-4 text-center">
-              No knowledge gap data available
-            </p>
+            <GapHeatmap
+              gaps={gaps?.knowledge_gaps || []}
+              totalUnanswered={gaps?.total_unanswered_queries || 0}
+            />
           )}
-        </CardContent>
-      </Card>
+        </div>
+
+        <div className="lg:col-span-7">
+          {isLogsLoading ? (
+            <div className="h-[300px] border rounded-lg p-5 space-y-4">
+              <Skeleton className="h-4 w-1/4" />
+              <Skeleton className="h-[180px] w-full" />
+            </div>
+          ) : (
+            <QueryLogTable queries={queryLogs?.items || []} isLoading={isLogsLoading} />
+          )}
+        </div>
+      </div>
     </div>
   );
 }

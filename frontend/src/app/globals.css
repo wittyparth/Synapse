@@ -8,6 +8,13 @@
   --color-brand-muted: oklch(55% 0.1 250);
   --color-brand-foreground: oklch(98% 0 0);
 
+  /* Semantic Accent Colors */
+  --color-accent-blue: oklch(58% 0.2 250);
+  --color-accent-green: oklch(62% 0.16 150);
+  --color-accent-purple: oklch(58% 0.18 295);
+  --color-accent-amber: oklch(69% 0.14 70);
+  --color-accent-rose: oklch(62% 0.18 20);
+
   /* Light theme - neutral grays with better contrast */
   --color-background: oklch(97% 0 0);
   --color-foreground: oklch(15% 0 0);
@@ -547,3 +554,90 @@
     transform: translateX(0);
   }
 }
+
+/* Premium micro-animations & layout helpers */
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes pulse-dot {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.2);
+    opacity: 0.5;
+  }
+}
+
+@keyframes spin-subtle {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes slideInRight {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.animate-fade-in-up {
+  animation: fadeInUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--color-muted) 25%,
+    var(--color-accent) 37%,
+    var(--color-muted) 63%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite linear;
+}
+
+.animate-pulse-dot {
+  animation: pulse-dot 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.animate-spin-subtle {
+  animation: spin-subtle 10s linear infinite;
+}
+
+.animate-slide-in-right {
+  animation: slideInRight 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Glassmorphic border glow and hover treatments */
+.glow-hover {
+  transition: all 0.3s ease;
+}
+.glow-hover:hover {
+  box-shadow: 0 0 20px oklch(55% 0.2 250 / 0.15);
+  border-color: var(--color-brand);
+}
+

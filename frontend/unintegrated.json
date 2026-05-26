@@ -1,0 +1,1109 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/v1/health",
+    "summary": "Health Check",
+    "tags": [
+      "health"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/health/live",
+    "summary": "Liveness Probe",
+    "tags": [
+      "health"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/health/ready",
+    "summary": "Readiness Probe",
+    "tags": [
+      "health"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/ready",
+    "summary": "Readiness Check",
+    "tags": [
+      "health"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/login",
+    "summary": "Login",
+    "tags": [
+      "auth"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/register",
+    "summary": "Register",
+    "tags": [
+      "auth"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/refresh",
+    "summary": "Refresh Token",
+    "tags": [
+      "auth"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/auth/me",
+    "summary": "Get Current User Info",
+    "tags": [
+      "auth"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/users/me",
+    "summary": "Read Current User",
+    "tags": [
+      "users"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/users/me",
+    "summary": "Update Current User",
+    "tags": [
+      "users"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/users/me/avatar",
+    "summary": "Upload Avatar",
+    "tags": [
+      "users"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/users/avatar/{user_id}",
+    "summary": "Get Avatar",
+    "tags": [
+      "users"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/users",
+    "summary": "Read Users",
+    "tags": [
+      "users"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/users/{user_id}",
+    "summary": "Read User",
+    "tags": [
+      "users"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/users/{user_id}",
+    "summary": "Update User By Id",
+    "tags": [
+      "users"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/users/{user_id}",
+    "summary": "Delete User By Id",
+    "tags": [
+      "users"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/staleness",
+    "summary": "List Reviews",
+    "tags": [
+      "staleness"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/staleness/dashboard",
+    "summary": "Staleness Dashboard",
+    "tags": [
+      "staleness"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/staleness/{review_id}",
+    "summary": "Get Review",
+    "tags": [
+      "staleness"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/staleness/{review_id}",
+    "summary": "Update Review",
+    "tags": [
+      "staleness"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/staleness/scan",
+    "summary": "Run Staleness Scan",
+    "tags": [
+      "staleness"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/analytics/dashboard",
+    "summary": "Org Dashboard",
+    "tags": [
+      "analytics"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/analytics/gaps",
+    "summary": "Knowledge Gaps",
+    "tags": [
+      "analytics"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/analytics/queries",
+    "summary": "Query Logs",
+    "tags": [
+      "analytics"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/analytics/events",
+    "summary": "Track Event",
+    "tags": [
+      "analytics"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/onboarding/generate",
+    "summary": "Generate Path",
+    "tags": [
+      "onboarding"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/onboarding",
+    "summary": "List Paths",
+    "tags": [
+      "onboarding"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/onboarding/{path_id}",
+    "summary": "Get Path",
+    "tags": [
+      "onboarding"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/onboarding/{path_id}",
+    "summary": "Update Path",
+    "tags": [
+      "onboarding"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/admin",
+    "summary": "List Ratings Admin",
+    "tags": [
+      "admin"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/admin/summary",
+    "summary": "Get Rating Summary",
+    "tags": [
+      "admin"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/admin/export",
+    "summary": "Export Ratings",
+    "tags": [
+      "admin"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/decisions",
+    "summary": "Create Decision",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/decisions",
+    "summary": "List Decisions",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/decisions/{decision_id}",
+    "summary": "Get Decision",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/decisions/{decision_id}",
+    "summary": "Update Decision",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/decisions/{decision_id}/options",
+    "summary": "Add Decision Option",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/decisions/{decision_id}/options",
+    "summary": "List Decision Options",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/decisions/{decision_id}/outcomes",
+    "summary": "Add Decision Outcome",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/decisions/{decision_id}/outcomes",
+    "summary": "List Decision Outcomes",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/decisions/search",
+    "summary": "Search Decisions",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/decisions/timeline",
+    "summary": "Decision Timeline",
+    "tags": [
+      "decisions"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conflicts/dashboard",
+    "summary": "Conflict Dashboard",
+    "tags": [
+      "conflicts"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conflicts",
+    "summary": "List Conflicts",
+    "tags": [
+      "conflicts"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conflicts/{conflict_id}",
+    "summary": "Get Conflict",
+    "tags": [
+      "conflicts"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/conflicts/{conflict_id}",
+    "summary": "Update Conflict",
+    "tags": [
+      "conflicts"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/conflicts/{conflict_id}/resolve",
+    "summary": "Resolve Conflict",
+    "tags": [
+      "conflicts"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/search/ask",
+    "summary": "Ask Question",
+    "tags": [
+      "search"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/search/ask/stream",
+    "summary": "Ask Question Stream",
+    "tags": [
+      "search"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/search/suggest",
+    "summary": "Search Suggestions",
+    "tags": [
+      "search"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/search/related",
+    "summary": "Related Documents",
+    "tags": [
+      "search"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/admin/conversations",
+    "summary": "Admin List Conversations",
+    "tags": [
+      "admin-conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/admin/conversations/users",
+    "summary": "Admin List Users",
+    "tags": [
+      "admin-conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/admin/conversations/{conversation_id}",
+    "summary": "Admin Get Conversation",
+    "tags": [
+      "admin-conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conversations/export",
+    "summary": "Export Conversations",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conversations/admin-list",
+    "summary": "List Conversations Admin",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conversations",
+    "summary": "List Conversations",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/conversations",
+    "summary": "Create Conversation",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conversations/{conversation_id}",
+    "summary": "Get Conversation",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/conversations/{conversation_id}",
+    "summary": "Update Conversation",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/conversations/{conversation_id}",
+    "summary": "Delete Conversation",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/conversations/{conversation_id}/archive",
+    "summary": "Archive Conversation",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conversations/{conversation_id}/messages",
+    "summary": "List Messages",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/conversations/{conversation_id}/messages",
+    "summary": "Add Message",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/conversations/{conversation_id}/messages/{message_id}/rate",
+    "summary": "Rate Message",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/conversations/{conversation_id}/messages/{message_id}/rate",
+    "summary": "Remove Rating",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conversations/shared-with-me",
+    "summary": "List Shared With Me",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/conversations/{conversation_id}/shares",
+    "summary": "Share Conversation",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conversations/{conversation_id}/shares",
+    "summary": "List Shares",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/conversations/{conversation_id}/shares/{share_id}",
+    "summary": "Revoke Share",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/conversations/shared/{token}",
+    "summary": "Get Shared Conversation",
+    "tags": [
+      "conversations"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/agent/agent/models",
+    "summary": "List Models",
+    "tags": [
+      "agent"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/supported-formats",
+    "summary": "Get Supported Formats Endpoint",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/collections",
+    "summary": "List Collections",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/rag/collections/{name}",
+    "summary": "Create Collection",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/rag/collections/{name}",
+    "summary": "Drop Collection",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/collections/{name}/info",
+    "summary": "Get Collection Info",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/collections/{name}/documents",
+    "summary": "List Documents",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/rag/search",
+    "summary": "Search Documents",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/rag/collections/{name}/documents/{document_id}",
+    "summary": "Delete Document",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/rag/collections/{name}/ingest",
+    "summary": "Ingest File",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/documents",
+    "summary": "List Rag Documents",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/documents/{doc_id}/download",
+    "summary": "Download Rag Document",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/rag/documents/{doc_id}",
+    "summary": "Delete Rag Document",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/rag/documents/{doc_id}/retry",
+    "summary": "Retry Ingestion",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/sync/logs",
+    "summary": "List Sync Logs",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/rag/sync/local",
+    "summary": "Trigger Local Sync",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/rag/sync/{sync_id}",
+    "summary": "Cancel Sync",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/sync/sources",
+    "summary": "List Sync Sources",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/rag/sync/sources",
+    "summary": "Create Sync Source",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/rag/sync/sources/{source_id}",
+    "summary": "Update Sync Source",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/rag/sync/sources/{source_id}",
+    "summary": "Delete Sync Source",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/rag/sync/sources/{source_id}/trigger",
+    "summary": "Trigger Sync Source",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/sync/connectors",
+    "summary": "List Connectors",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/rag/status/stream",
+    "summary": "Rag Status Stream",
+    "tags": [
+      "rag"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/files/upload",
+    "summary": "Upload File",
+    "tags": [
+      "files",
+      "files"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/files/{file_id}",
+    "summary": "Download File",
+    "tags": [
+      "files",
+      "files"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/files/{file_id}/info",
+    "summary": "Get File Info",
+    "tags": [
+      "files",
+      "files"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/connectors",
+    "summary": "Create Connector",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/connectors",
+    "summary": "List Connectors",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/connectors/{connector_id}",
+    "summary": "Get Connector",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/connectors/{connector_id}",
+    "summary": "Update Connector",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/connectors/{connector_id}",
+    "summary": "Delete Connector",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/connectors/{connector_id}/auth-url",
+    "summary": "Get Auth Url",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/connectors/{connector_id}/auth/callback",
+    "summary": "Auth Callback",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/connectors/{connector_id}/sync",
+    "summary": "Trigger Sync",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/connectors/{connector_id}/runs",
+    "summary": "List Sync Runs",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/connectors/{connector_id}/disconnect",
+    "summary": "Disconnect Connector",
+    "tags": [
+      "connectors"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/knowledge/entities",
+    "summary": "List Entities",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/knowledge/entities",
+    "summary": "Create Entity",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/knowledge/entities/{entity_id}",
+    "summary": "Get Entity",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/knowledge/entities/{entity_id}",
+    "summary": "Update Entity",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/knowledge/entities/{entity_id}",
+    "summary": "Delete Entity",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/knowledge/entities/{entity_id}/graph",
+    "summary": "Get Entity Graph",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/knowledge/entities/{entity_id}/versions",
+    "summary": "Get Entity Versions",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/knowledge/entities/{entity_id}/aliases",
+    "summary": "Get Entity Aliases",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/knowledge/entities/{entity_id}/aliases",
+    "summary": "Create Alias",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/knowledge/entities/{entity_id}/relationships",
+    "summary": "Get Entity Relationships",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/knowledge/relationships",
+    "summary": "List Relationships",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/knowledge/relationships",
+    "summary": "Create Relationship",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/knowledge/relationships/{relationship_id}",
+    "summary": "Get Relationship",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/knowledge/relationships/{relationship_id}",
+    "summary": "Delete Relationship",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/knowledge/aliases/{alias_id}",
+    "summary": "Delete Alias",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/knowledge/entities/resolve",
+    "summary": "Resolve Entities",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/knowledge/entities/merge",
+    "summary": "Merge Entities",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/knowledge/graph/query",
+    "summary": "Query Graph",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/knowledge/search",
+    "summary": "Search Entities",
+    "tags": [
+      "knowledge"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webhooks",
+    "summary": "Create Webhook",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webhooks",
+    "summary": "List Webhooks",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webhooks/{webhook_id}",
+    "summary": "Get Webhook",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/webhooks/{webhook_id}",
+    "summary": "Update Webhook",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/webhooks/{webhook_id}",
+    "summary": "Delete Webhook",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webhooks/{webhook_id}/test",
+    "summary": "Test Webhook",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webhooks/{webhook_id}/regenerate-secret",
+    "summary": "Regenerate Webhook Secret",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/webhooks/{webhook_id}/deliveries",
+    "summary": "List Webhook Deliveries",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webhooks/incoming/incoming/{connector_type}",
+    "summary": "Receive Webhook",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webhooks/incoming/incoming/slack/events",
+    "summary": "Receive Slack Events",
+    "tags": [
+      "webhooks"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/webhooks/incoming/incoming/github/events",
+    "summary": "Receive Github Events",
+    "tags": [
+      "webhooks"
+    ]
+  }
+]

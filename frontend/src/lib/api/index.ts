@@ -273,6 +273,27 @@ class TypedApiClient {
     });
   }
 
+  async getEntityAliases(entityId: string): Promise<AliasRead[]> {
+    return apiClient.get<AliasRead[]>(`/v1/knowledge/entities/${entityId}/aliases`);
+  }
+
+  async getEntityVersions(entityId: string): Promise<EntityVersionRead[]> {
+    return apiClient.get<EntityVersionRead[]>(`/v1/knowledge/entities/${entityId}/versions`);
+  }
+
+  async getEntityRelationships(entityId: string): Promise<RelationshipRead[]> {
+    return apiClient.get<RelationshipRead[]>(`/v1/knowledge/entities/${entityId}/relationships`);
+  }
+
+  async createAlias(entityId: string, name: string): Promise<AliasRead> {
+    return apiClient.post<AliasRead>(`/v1/knowledge/entities/${entityId}/aliases`, { name });
+  }
+
+  async deleteAlias(aliasId: string): Promise<any> {
+    return apiClient.delete(`/v1/knowledge/aliases/${aliasId}`);
+  }
+
+
   // -----------------------------------------------------------------------
   // Conflicts
   // -----------------------------------------------------------------------
@@ -399,6 +420,301 @@ class TypedApiClient {
     return apiClient.get<QueryLogsResponse>("/v1/analytics/queries", {
       params: this.toParams(params),
     });
+  }
+
+  // -----------------------------------------------------------------------
+  // RAG / Documents
+  // -----------------------------------------------------------------------
+
+  async listRAGDocuments(params?: {
+    collection_name?: string;
+    skip?: number;
+    limit?: number;
+  }): Promise<any> {
+    return apiClient.get("/v1/rag/documents", {
+      params: this.toParams(params),
+    });
+  }
+
+  async deleteRAGDocument(docId: string): Promise<any> {
+    return apiClient.delete(`/v1/rag/documents/${docId}`);
+  }
+
+  async retryIngestion(docId: string): Promise<any> {
+    return apiClient.post(`/v1/rag/documents/${docId}/retry`);
+  }
+
+  async listRAGCollections(): Promise<string[]> {
+    return apiClient.get<string[]>("/v1/rag/collections");
+  }
+
+  async syncLocalDirectory(path: string, collectionName: string = "documents"): Promise<any> {
+    return apiClient.post("/v1/rag/sync/local", {
+      path,
+      collection_name: collectionName,
+      mode: "full"
+    });
+  }
+
+  async listSyncSources(): Promise<any> {
+    return apiClient.get("/v1/rag/sync/sources");
+  }
+
+  async triggerSourceSync(sourceId: string): Promise<any> {
+    return apiClient.post(`/v1/rag/sync/sources/${sourceId}/trigger`);
+  }
+
+  // -----------------------------------------------------------------------
+  // Webhooks
+  // -----------------------------------------------------------------------
+
+  async listWebhooks(params?: {
+    skip?: number;
+    limit?: number;
+  }): Promise<any> {
+    return apiClient.get("/v1/webhooks", {
+      params: this.toParams(params),
+    });
+  }
+
+  async createWebhook(data: { name: string; url: string; events: string[]; description?: string }): Promise<any> {
+    return apiClient.post("/v1/webhooks", data);
+  }
+
+  async updateWebhook(webhookId: string, data: any): Promise<any> {
+    return apiClient.patch(`/v1/webhooks/${webhookId}`, data);
+  }
+
+  async deleteWebhook(webhookId: string): Promise<any> {
+    return apiClient.delete(`/v1/webhooks/${webhookId}`);
+  }
+
+  async testWebhook(webhookId: string): Promise<any> {
+    return apiClient.post(`/v1/webhooks/${webhookId}/test`);
+  }
+
+  async regenerateWebhookSecret(webhookId: string): Promise<any> {
+    return apiClient.post(`/v1/webhooks/${webhookId}/regenerate-secret`);
+  }
+
+  async getWebhookDeliveries(webhookId: string): Promise<any> {
+    return apiClient.get(`/v1/webhooks/${webhookId}/deliveries`);
+  }
+
+  // -----------------------------------------------------------------------
+  // Conversations
+  // -----------------------------------------------------------------------
+
+  async listConversations(params?: {
+    skip?: number;
+    limit?: number;
+    include_archived?: boolean;
+  }): Promise<any> {
+    return apiClient.get("/v1/conversations", {
+      params: this.toParams({
+        skip: params?.skip,
+        limit: params?.limit,
+        include_archived: params?.include_archived ? "true" : "false"
+      }),
+    });
+  }
+
+  async createConversation(title?: string): Promise<any> {
+    return apiClient.post("/v1/conversations", title ? { title } : null);
+  }
+
+  async getConversation(conversationId: string): Promise<any> {
+    return apiClient.get(`/v1/conversations/${conversationId}`);
+  }
+
+  async archiveConversation(conversationId: string): Promise<any> {
+    return apiClient.post(`/v1/conversations/${conversationId}/archive`);
+  }
+
+  // -----------------------------------------------------------------------
+  // Users / Settings
+  // -----------------------------------------------------------------------
+
+  async updateMe(data: { email?: string; full_name?: string; password?: string }): Promise<any> {
+    return apiClient.patch("/v1/users/me", data);
+  }
+
+  // -----------------------------------------------------------------------
+  // Connectors (Full Suite)
+  // -----------------------------------------------------------------------
+
+  async listConnectors(): Promise<any> {
+    return apiClient.get("/v1/connectors");
+  }
+
+  async createConnector(data: any): Promise<any> {
+    return apiClient.post("/v1/connectors", data);
+  }
+
+  async deleteConnector(connectorId: string): Promise<any> {
+    return apiClient.delete(`/v1/connectors/${connectorId}`);
+  }
+
+  async getConnectorAuthUrl(connectorId: string): Promise<any> {
+    return apiClient.get(`/v1/connectors/${connectorId}/auth-url`);
+  }
+
+  async syncConnector(connectorId: string): Promise<any> {
+    return apiClient.post(`/v1/connectors/${connectorId}/sync`);
+  }
+
+  async disconnectConnector(connectorId: string): Promise<any> {
+    return apiClient.post(`/v1/connectors/${connectorId}/disconnect`);
+  }
+
+  // -----------------------------------------------------------------------
+  // Admin Panel
+  // -----------------------------------------------------------------------
+
+  async getAdminSummary(days: number = 30): Promise<any> {
+    return apiClient.get("/v1/admin/summary", {
+      params: this.toParams({ days }),
+    });
+  }
+
+  async getAdminRatings(params?: {
+    skip?: number;
+    limit?: number;
+    rating_filter?: number;
+    with_comments_only?: boolean;
+  }): Promise<any> {
+    return apiClient.get("/v1/admin", {
+      params: this.toParams({
+        skip: params?.skip,
+        limit: params?.limit,
+        rating_filter: params?.rating_filter,
+        with_comments_only: params?.with_comments_only ? "true" : "false"
+      }),
+    });
+  }
+
+  async getAdminConversations(params?: {
+    skip?: number;
+    limit?: number;
+    search?: string;
+  }): Promise<any> {
+    return apiClient.get("/v1/admin/conversations", {
+      params: this.toParams(params),
+    });
+  }
+
+  async getAdminUsers(params?: {
+    skip?: number;
+    limit?: number;
+    search?: string;
+  }): Promise<any> {
+    return apiClient.get("/v1/admin/conversations/users", {
+      params: this.toParams(params),
+    });
+  }
+
+  async listUsers(params?: { page?: number; size?: number }): Promise<any> {
+    return apiClient.get("/v1/users", {
+      params: this.toParams(params),
+    });
+  }
+
+  async updateUserRole(userId: string, role: string): Promise<any> {
+    return apiClient.patch(`/v1/users/${userId}`, { role });
+  }
+
+  async deleteUser(userId: string): Promise<any> {
+    return apiClient.delete(`/v1/users/${userId}`);
+  }
+
+  // -----------------------------------------------------------------------
+  // Knowledge Graph Resolve / Merge / Advanced query
+  // -----------------------------------------------------------------------
+
+  async resolveEntities(entityAId: string, entityBId: string): Promise<any> {
+    return apiClient.post("/v1/knowledge/entities/resolve", {
+      entity_a_id: entityAId,
+      entity_b_id: entityBId,
+    });
+  }
+
+  async mergeEntities(canonicalId: string, aliasIds: string[]): Promise<any> {
+    return apiClient.post("/v1/knowledge/entities/merge", {
+      canonical_id: canonicalId,
+      alias_ids: aliasIds,
+    });
+  }
+
+  async queryGraph(query: string, maxDepth: number = 2): Promise<any> {
+    return apiClient.post("/v1/knowledge/graph/query", {
+      query,
+      max_depth: maxDepth,
+    });
+  }
+
+  // -----------------------------------------------------------------------
+  // Conversations Share & Export & LLM Models
+  // -----------------------------------------------------------------------
+
+  async shareConversation(
+    conversationId: string,
+    data: { shared_with?: string | null; generate_link?: boolean; permission?: string },
+  ): Promise<any> {
+    return apiClient.post(`/v1/conversations/${conversationId}/shares`, data);
+  }
+
+  async listShares(conversationId: string): Promise<any> {
+    return apiClient.get(`/v1/conversations/${conversationId}/shares`);
+  }
+
+  async revokeShare(conversationId: string, shareId: string): Promise<any> {
+    return apiClient.delete(`/v1/conversations/${conversationId}/shares/${shareId}`);
+  }
+
+  async listSharedWithMe(params?: { skip?: number; limit?: number }): Promise<any> {
+    return apiClient.get("/v1/conversations/shared-with-me", {
+      params: this.toParams(params),
+    });
+  }
+
+  async exportConversations(): Promise<any> {
+    return apiClient.get("/v1/conversations/export");
+  }
+
+  async listModels(): Promise<any> {
+    return apiClient.get("/v1/agent/agent/models");
+  }
+
+  // -----------------------------------------------------------------------
+  // Decisions Timeline
+  // -----------------------------------------------------------------------
+
+  async getDecisionTimeline(params?: { date_from?: string; date_to?: string }): Promise<any> {
+    return apiClient.get("/v1/decisions/timeline", {
+      params: this.toParams(params),
+    });
+  }
+
+  // -----------------------------------------------------------------------
+  // User Avatar & Preferences
+  // -----------------------------------------------------------------------
+
+  async uploadAvatar(file: File): Promise<any> {
+    const formData = new FormData();
+    formData.append("file", file);
+    return apiClient.post("/v1/users/me/avatar", formData);
+  }
+
+  // -----------------------------------------------------------------------
+  // Staleness Overrides
+  // -----------------------------------------------------------------------
+
+  async updateStalenessReview(reviewId: string, data: { status?: string; review_note?: string }): Promise<any> {
+    return apiClient.patch(`/v1/staleness/${reviewId}`, data);
+  }
+
+  async runStalenessScan(): Promise<any> {
+    return apiClient.post("/v1/staleness/scan");
   }
 }
 

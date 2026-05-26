@@ -31,13 +31,14 @@ class ApiClient {
       url += `?${searchParams.toString()}`;
     }
 
+    const isFormData = body instanceof FormData;
     const response = await fetch(url, {
       ...fetchOptions,
-      headers: {
+      headers: isFormData ? fetchOptions.headers : {
         "Content-Type": "application/json",
         ...fetchOptions.headers,
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: isFormData ? (body as any) : (body ? JSON.stringify(body) : undefined),
     });
 
     if (!response.ok) {
