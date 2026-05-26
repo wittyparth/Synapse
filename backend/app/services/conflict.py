@@ -100,7 +100,7 @@ class ConflictService:
         severity: str | None = None,
         skip: int = 0,
         limit: int = 50,
-    ) -> dict:
+    ) -> list[dict]:
         """List conflicts with filters."""
         conflicts, total = await conflict_repo.get_list(
             self.db,
@@ -110,22 +110,19 @@ class ConflictService:
             skip=skip,
             limit=limit,
         )
-        return {
-            "items": [
-                {
-                    "id": str(c.id),
-                    "title": c.title,
-                    "severity": c.severity,
-                    "status": c.status,
-                    "source_a_type": c.source_a_type,
-                    "source_b_type": c.source_b_type,
-                    "detection_method": c.detection_method,
-                    "created_at": c.created_at.isoformat(),
-                }
-                for c in conflicts
-            ],
-            "total": total,
-        }
+        return [
+            {
+                "id": str(c.id),
+                "title": c.title,
+                "severity": c.severity,
+                "status": c.status,
+                "source_a_type": c.source_a_type,
+                "source_b_type": c.source_b_type,
+                "detection_method": c.detection_method,
+                "created_at": c.created_at.isoformat(),
+            }
+            for c in conflicts
+        ]
 
     async def dashboard(self, organization_id: UUID) -> dict:
         """Get conflict dashboard stats."""

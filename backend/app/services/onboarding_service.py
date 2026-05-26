@@ -66,15 +66,12 @@ class OnboardingService:
         *,
         skip: int = 0,
         limit: int = 50,
-    ) -> dict:
+    ) -> list[dict]:
         paths, total = await analytics_repo.get_paths(self.db, organization_id, skip=skip, limit=limit)
-        return {
-            "items": [
-                {"id": str(p.id), "role": p.role, "step_count": len(p.steps), "is_completed": p.is_completed}
-                for p in paths
-            ],
-            "total": total,
-        }
+        return [
+            {"id": str(p.id), "role": p.role, "step_count": len(p.steps), "is_completed": p.is_completed}
+            for p in paths
+        ]
 
     async def update_path(self, path_id: UUID, data: OnboardingPathUpdate) -> dict:
         path = await analytics_repo.get_path(self.db, path_id)

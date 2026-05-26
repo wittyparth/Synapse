@@ -27,7 +27,7 @@ async def get_list(
     base = select(StalenessReview).where(*conditions)
     total = await db.scalar(select(func.count()).select_from(base.subquery())) or 0
     result = await db.execute(base.order_by(StalenessReview.staleness_score.desc().nullslast()).offset(skip).limit(limit))
-    return list(await result.scalars().all()), total
+    return list(result.scalars().all()), total
 
 
 async def create(
@@ -89,7 +89,7 @@ async def get_stale_documents(db: AsyncSession, organization_id: UUID, *, older_
         .order_by(StalenessReview.created_at.desc())
         .limit(100)
     )
-    reviews = list(await result.scalars().all())
+    reviews = list(result.scalars().all())
     return [
         {
             "id": r.resource_id,

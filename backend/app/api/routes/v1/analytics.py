@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 
-from app.api.deps import CurrentUser, DBSession
+from app.api.deps import CurrentUser, DBSession, OrgID
 
 router = APIRouter()
 
@@ -15,35 +15,38 @@ router = APIRouter()
 async def org_dashboard(
     db: DBSession,
     user: CurrentUser,
+    organization_id: OrgID = None,
 ) -> Any:
     from app.services.analytics_service import AnalyticsService
 
     service = AnalyticsService(db=db)
-    return await service.get_org_dashboard(user.organization_id)
+    return await service.get_org_dashboard(organization_id)
 
 
 @router.get("/gaps")
 async def knowledge_gaps(
     db: DBSession,
     user: CurrentUser,
+    organization_id: OrgID = None,
 ) -> Any:
     from app.services.analytics_service import AnalyticsService
 
     service = AnalyticsService(db=db)
-    return await service.get_knowledge_gaps(user.organization_id)
+    return await service.get_knowledge_gaps(organization_id)
 
 
 @router.get("/queries")
 async def query_logs(
     db: DBSession,
     user: CurrentUser,
+    organization_id: OrgID = None,
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
     from app.services.analytics_service import AnalyticsService
 
     service = AnalyticsService(db=db)
-    return await service.get_query_logs(user.organization_id, skip=skip, limit=limit)
+    return await service.get_query_logs(organization_id, skip=skip, limit=limit)
 
 
 @router.post("/events")
@@ -51,8 +54,9 @@ async def track_event(
     db: DBSession,
     user: CurrentUser,
     event_type: str,
+    organization_id: OrgID = None,
 ) -> Any:
     from app.services.analytics_service import AnalyticsService
 
     service = AnalyticsService(db=db)
-    return await service.track_event(user.organization_id, event_type=event_type, actor_user_id=user.id)
+    return await service.track_event(organization_id, event_type=event_type, actor_user_id=user.id)

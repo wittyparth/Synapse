@@ -63,7 +63,7 @@ class AnalyticsService:
         queries, query_total = await analytics_repo.get_query_logs(self.db, organization_id, skip=0, limit=0)
 
         return {
-            "events_30d": events,
+            "events_30d": sum(events.values()) if events else 0,
             "total_decisions": decisions[1] if isinstance(decisions, tuple) else 0,
             "conflicts": conflicts,
             "staleness": staleness,

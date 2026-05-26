@@ -64,8 +64,8 @@ class DecisionService:
         decision_type: str | None = None,
         skip: int = 0,
         limit: int = 50,
-    ) -> tuple[list[Decision], int]:
-        return await decision_repo.get_list(
+    ) -> list[dict]:
+        decisions, total = await decision_repo.get_list(
             self.db,
             organization_id,
             status=status,
@@ -73,6 +73,16 @@ class DecisionService:
             skip=skip,
             limit=limit,
         )
+        return [
+            {
+                "id": str(d.id),
+                "title": d.title,
+                "decision_type": d.decision_type,
+                "status": d.status,
+                "decided_at": d.decided_at.isoformat() if d.decided_at else None,
+            }
+            for d in decisions
+        ]
 
     async def search(
         self,

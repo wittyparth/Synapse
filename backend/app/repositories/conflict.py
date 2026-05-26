@@ -36,7 +36,7 @@ async def get_list(
 
     query = base_query.order_by(Conflict.created_at.desc()).offset(skip).limit(limit)
     result = await db.execute(query)
-    return list(await result.scalars().all()), total
+    return list(result.scalars().all()), total
 
 
 async def create(

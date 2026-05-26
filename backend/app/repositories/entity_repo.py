@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.entity import EntityAlias, GraphEntity
@@ -74,7 +74,7 @@ async def search_entities(
     total = await db.scalar(count_query) or 0
 
     result = await db.execute(base_query.order_by(GraphEntity.name.asc()).offset(skip).limit(limit))
-    return list(await result.scalars().all()), total
+    return list(result.scalars().all()), total
 
 
 async def create_entity(
@@ -314,6 +314,36 @@ async def update_relationship(
     await db.flush()
     await db.refresh(rel)
     return rel
+
+
+async def list_relationships(
+    db: AsyncSession,
+    *,
+    relationship_type: str | None = None,
+    entity_id: UUID | None = None,
+    skip: int = 0,
+    limit: int = 100,
+) -> list[GraphRelationship]:
+    """List relationships, optionally filtered by type or entity."""
+    conditions: list[Any] = []
+    if relationship_type:
+        conditions.append(GraphRelationship.relationship_type == relationship_type)
+    if entity_id:
+        conditions.append(
+            or_(
+                GraphRelationship.source_entity_id == entity_id,
+                GraphRelationship.target_entity_id == entity_id,
+            )
+        )
+    query = (
+        select(GraphRelationship)
+        .where(*conditions)
+        .offset(skip)
+        .limit(limit)
+        .order_by(GraphRelationship.created_at.desc())
+    )
+    result = await db.execute(query)
+    return list(result.scalars().all())
 
 
 async def delete_relationship(db: AsyncSession, relationship_id: UUID) -> None:

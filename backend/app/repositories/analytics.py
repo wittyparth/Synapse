@@ -46,7 +46,7 @@ async def get_query_logs(
     base = select(SearchQueryLog).where(SearchQueryLog.organization_id == organization_id)
     total = await db.scalar(select(func.count()).select_from(base.subquery())) or 0
     result = await db.execute(base.order_by(SearchQueryLog.created_at.desc()).offset(skip).limit(limit))
-    return list(await result.scalars().all()), total
+    return list(result.scalars().all()), total
 
 
 # --- AnalyticsEvent ---
@@ -124,7 +124,7 @@ async def get_paths(
     base = select(OnboardingPath).where(OnboardingPath.organization_id == organization_id)
     total = await db.scalar(select(func.count()).select_from(base.subquery())) or 0
     result = await db.execute(base.order_by(OnboardingPath.created_at.desc()).offset(skip).limit(limit))
-    return list(await result.scalars().all()), total
+    return list(result.scalars().all()), total
 
 
 async def update_path(db: AsyncSession, path: OnboardingPath, data: OnboardingPathUpdate) -> OnboardingPath:

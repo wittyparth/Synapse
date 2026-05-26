@@ -16,8 +16,9 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query, status
+from sqlalchemy import select
 
-from app.api.deps import CurrentUser, DBSession
+from app.api.deps import CurrentUser, DBSession, OrgID
 from app.core.exceptions import AuthorizationError
 from app.schemas.decision import (
     DecisionCreate,
@@ -30,14 +31,19 @@ from app.services.decision import DecisionService
 router = APIRouter()
 
 
-def _validate_org_access(user: CurrentUser, organization_id: UUID) -> None:
-    if user.organization_id != organization_id:
+async def _validate_org_access(db: DBSession, user: CurrentUser, organization_id: UUID) -> None:
+    """Ensure the current user belongs to the target organization."""
+    from app.db.models.organization import OrganizationMember
+
+    result = await db.execute(
+        select(OrganizationMember).where(
+            OrganizationMember.user_id == user.id,
+            OrganizationMember.organization_id == organization_id,
+        )
+    )
+    if result.scalar_one_or_none() is None:
         raise AuthorizationError(
             message="User does not belong to this organization",
-            details={
-                "user_org_id": str(user.organization_id),
-                "target_org_id": str(organization_id),
-            },
         )
 
 
@@ -48,7 +54,7 @@ async def create_decision(
     data: DecisionCreate,
 ) -> Any:
     """Create a new decision (manual entry)."""
-    _validate_org_access(user, data.organization_id)
+    _validate_org_access(db, user, data.organization_id)
     service = DecisionService(db)
     decision = await service.create(data, user_id=user.id)
     return {
@@ -64,35 +70,23 @@ async def create_decision(
 async def list_decisions(
     db: DBSession,
     user: CurrentUser,
-    organization_id: UUID = Query(...),
+    organization_id: OrgID = None,
     status: str | None = Query(None),
     decision_type: str | None = Query(None),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
     """List decisions with optional filters."""
-    _validate_org_access(user, organization_id)
+    _validate_org_access(db, user, organization_id)
     service = DecisionService(db)
-    decisions, total = await service.list(
+    decisions = await service.list(
         organization_id,
         status=status,
         decision_type=decision_type,
         skip=skip,
         limit=limit,
     )
-    return {
-        "items": [
-            {
-                "id": str(d.id),
-                "title": d.title,
-                "decision_type": d.decision_type,
-                "status": d.status,
-                "decided_at": d.decided_at.isoformat() if d.decided_at else None,
-            }
-            for d in decisions
-        ],
-        "total": total,
-    }
+    return decisions
 
 
 @router.get("/{decision_id}")
@@ -158,7 +152,7 @@ async def update_decision(
     # Fetch first to verify org access
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(user, decision.organization_id)
+    _validate_org_access(db, user, decision.organization_id)
     updated = await service.update(decision_id, data)
     return {"id": str(updated.id), "status": "updated"}
 
@@ -173,7 +167,7 @@ async def add_decision_option(
     """Add an option to a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(user, decision.organization_id)
+    _validate_org_access(db, user, decision.organization_id)
     updated = await service.add_option(decision_id, data)
     return {"id": str(updated.id), "status": "option_added"}
 
@@ -187,7 +181,7 @@ async def list_decision_options(
     """List options for a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(user, decision.organization_id)
+    _validate_org_access(db, user, decision.organization_id)
     options = await service.get_options(decision_id)
     return {
         "items": [
@@ -215,7 +209,7 @@ async def add_decision_outcome(
     """Log an outcome for a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(user, decision.organization_id)
+    _validate_org_access(db, user, decision.organization_id)
     updated = await service.add_outcome(decision_id, data, user_id=user.id)
     return {"id": str(updated.id), "status": "outcome_logged"}
 
@@ -229,7 +223,7 @@ async def list_decision_outcomes(
     """List outcomes for a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(user, decision.organization_id)
+    _validate_org_access(db, user, decision.organization_id)
     outcomes = await service.get_outcomes(decision_id)
     return {
         "items": [
@@ -249,7 +243,7 @@ async def list_decision_outcomes(
 async def search_decisions(
     db: DBSession,
     user: CurrentUser,
-    organization_id: UUID = Query(...),
+    organization_id: OrgID = None,
     q: str | None = Query(None),
     entity_id: UUID | None = Query(None),
     date_from: str | None = Query(None),
@@ -258,7 +252,7 @@ async def search_decisions(
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
     """Search decisions by text, entity, or date range."""
-    _validate_org_access(user, organization_id)
+    _validate_org_access(db, user, organization_id)
     service = DecisionService(db)
     from datetime import date
 
@@ -292,12 +286,12 @@ async def search_decisions(
 async def decision_timeline(
     db: DBSession,
     user: CurrentUser,
-    organization_id: UUID = Query(...),
+    organization_id: OrgID = None,
     date_from: str | None = Query(None),
     date_to: str | None = Query(None),
 ) -> Any:
     """Get chronological decision timeline."""
-    _validate_org_access(user, organization_id)
+    _validate_org_access(db, user, organization_id)
     service = DecisionService(db)
     from datetime import date
 

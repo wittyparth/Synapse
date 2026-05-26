@@ -37,7 +37,7 @@ async def get_by_organization(
 
     query = query.offset(skip).limit(limit)
     result = await db.execute(query)
-    return list(await result.scalars().all()), total
+    return list(result.scalars().all()), total
 
 
 async def create(
@@ -147,7 +147,7 @@ async def get_runs(
 
     query = query.offset(skip).limit(limit)
     result = await db.execute(query)
-    return list(await result.scalars().all()), total
+    return list(result.scalars().all()), total
 
 
 async def create_run(

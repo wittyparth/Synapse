@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query
 
-from app.api.deps import CurrentUser, DBSession
+from app.api.deps import CurrentUser, DBSession, OrgID
 from app.schemas.analytics import OnboardingPathUpdate
 
 router = APIRouter()
@@ -17,25 +17,27 @@ router = APIRouter()
 async def generate_path(
     db: DBSession,
     user: CurrentUser,
-    role: str,
+    organization_id: OrgID = None,
+    role: str = Query(...),
 ) -> Any:
     from app.services.onboarding_service import OnboardingService
 
     service = OnboardingService(db=db)
-    return await service.generate_path(user.organization_id, role=role, created_for_user_id=user.id)
+    return await service.generate_path(organization_id, role=role, created_for_user_id=user.id)
 
 
 @router.get("")
 async def list_paths(
     db: DBSession,
     user: CurrentUser,
+    organization_id: OrgID = None,
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
 ) -> Any:
     from app.services.onboarding_service import OnboardingService
 
     service = OnboardingService(db=db)
-    return await service.list_paths(user.organization_id, skip=skip, limit=limit)
+    return await service.list_paths(organization_id, skip=skip, limit=limit)
 
 
 @router.get("/{path_id}")

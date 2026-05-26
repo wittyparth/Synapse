@@ -12,21 +12,27 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query
+from sqlalchemy import select
 
-from app.api.deps import CurrentUser, DBSession
+from app.api.deps import CurrentUser, DBSession, OrgID
 from app.core.exceptions import AuthorizationError
 
 router = APIRouter()
 
 
-def _validate_org_access(user: CurrentUser, organization_id: UUID) -> None:
-    if user.organization_id != organization_id:
+async def _validate_org_access(db: DBSession, user: CurrentUser, organization_id: UUID) -> None:
+    """Ensure the current user belongs to the target organization."""
+    from app.db.models.organization import OrganizationMember
+
+    result = await db.execute(
+        select(OrganizationMember).where(
+            OrganizationMember.user_id == user.id,
+            OrganizationMember.organization_id == organization_id,
+        )
+    )
+    if result.scalar_one_or_none() is None:
         raise AuthorizationError(
             message="User does not belong to this organization",
-            details={
-                "user_org_id": str(user.organization_id),
-                "target_org_id": str(organization_id),
-            },
         )
 
 
@@ -35,11 +41,11 @@ async def ask_question(
     db: DBSession,
     user: CurrentUser,
     query: str,
-    organization_id: UUID = Query(...),
+    organization_id: OrgID = None,
     use_multi_hop: bool = Query(False),
 ) -> Any:
     """Submit a natural language question and get an answer with citations."""
-    _validate_org_access(user, organization_id)
+    _validate_org_access(db, user, organization_id)
 
     return {
         "query": query,
@@ -54,10 +60,10 @@ async def ask_question_stream(
     db: DBSession,
     user: CurrentUser,
     query: str,
-    organization_id: UUID = Query(...),
+    organization_id: OrgID = None,
 ) -> Any:
     """SSE streaming answer generation (placeholder)."""
-    _validate_org_access(user, organization_id)
+    _validate_org_access(db, user, organization_id)
     return {"status": "streaming requires WebSocket integration"}
 
 
@@ -66,10 +72,10 @@ async def search_suggestions(
     db: DBSession,
     user: CurrentUser,
     q: str = Query(..., min_length=1),
-    organization_id: UUID = Query(...),
+    organization_id: OrgID = None,
 ) -> Any:
     """Get query autocomplete suggestions (placeholder — returns empty)."""
-    _validate_org_access(user, organization_id)
+    _validate_org_access(db, user, organization_id)
     return {"suggestions": []}
 
 
@@ -78,9 +84,9 @@ async def related_documents(
     db: DBSession,
     user: CurrentUser,
     document_id: UUID,
-    organization_id: UUID = Query(...),
+    organization_id: OrgID = None,
     limit: int = Query(5, ge=1, le=20),
 ) -> Any:
     """Find documents related to a given document (placeholder)."""
-    _validate_org_access(user, organization_id)
+    _validate_org_access(db, user, organization_id)
     return {"items": [], "total": 0}
