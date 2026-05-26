@@ -211,10 +211,80 @@ async def get_current_active_superuser(
     return current_user
 
 
+from uuid import UUID, uuid4
+
+from fastapi import Query
+from sqlalchemy import select
+
+
+async def resolve_org_id(
+    db: DBSession,
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    organization_id: UUID | None = Query(None),
+) -> UUID:
+    """Resolve the effective organization ID for the current request.
+
+    Priority:
+    1. Explicit ``organization_id`` query parameter
+    2. ``X-Organization-Id`` request header
+    3. User's first organization membership (from ``organization_members``)
+    4. Auto-create a personal organization for the user
+    """
+    if organization_id is not None:
+        return organization_id
+
+    # Try X-Organization-Id header
+    org_id_header = request.headers.get("X-Organization-Id")
+    if org_id_header:
+        try:
+            return UUID(org_id_header)
+        except (ValueError, TypeError):
+            pass
+
+    # Query user's primary (first) organization via membership table
+    from app.db.models.organization import Organization, OrganizationMember
+
+    result = await db.execute(
+        select(OrganizationMember.organization_id)
+        .where(OrganizationMember.user_id == user.id)
+        .limit(1)
+    )
+    row = result.scalar_one_or_none()
+    if row is not None:
+        return row
+
+    # Auto-create a personal organization for the user
+    import json
+
+    org_id = uuid4()
+    org = Organization(
+        id=org_id,
+        name=f"{user.full_name or user.email}&#39;s Org",
+        slug=f"personal-{user.id.hex[:8]}",
+        is_personal=True,
+        created_by_user_id=user.id,
+        settings=json.dumps({}),
+    )
+    db.add(org)
+
+    membership = OrganizationMember(
+        id=uuid4(),
+        organization_id=org_id,
+        user_id=user.id,
+        role="owner",
+    )
+    db.add(membership)
+    await db.flush()
+
+    return org_id
+
+
 # Type aliases for dependency injection
 CurrentUser = Annotated[User, Depends(get_current_user)]
 CurrentSuperuser = Annotated[User, Depends(get_current_active_superuser)]
 CurrentAdmin = Annotated[User, Depends(RoleChecker(UserRole.ADMIN))]
+OrgID = Annotated[UUID, Depends(resolve_org_id)]
 
 
 # WebSocket authentication dependency
