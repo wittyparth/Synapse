@@ -1,37 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Generate TypeScript types from the backend OpenAPI spec.
+# Convert a local OpenAPI JSON file to TypeScript types using openapi-typescript.
 # Usage:
-#   ./scripts/generate-api-types.sh              # uses default BACKEND_URL
-#   BACKEND_URL=http://host:8000 ./script.sh      # custom URL (Docker)
+#   ./scripts/generate-api-types.sh                        # reads frontend/openapi.json
+#   OPENAPI_FILE=path/to/spec.json ./scripts/generate-api-types.sh   # custom path
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-BACKEND_URL="${BACKEND_URL:-http://localhost:8000}"
-OPENAPI_URL="${BACKEND_URL}/api/v1/openapi.json"
+INPUT_FILE="${OPENAPI_FILE:-${PROJECT_DIR}/openapi.json}"
 OUTPUT_FILE="${PROJECT_DIR}/src/lib/api/schema.ts"
 
-echo "→ Fetching OpenAPI spec from ${OPENAPI_URL} ..."
+if [ ! -f "${INPUT_FILE}" ]; then
+  echo "  ERROR: OpenAPI spec not found at ${INPUT_FILE}" >&2
+  echo "  Run 'scripts/fetch-openapi.sh' first to download it from a running backend." >&2
+  exit 1
+fi
 
-# Retry up to 30s for backend readiness
-for i in $(seq 1 30); do
-  HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${OPENAPI_URL}" 2>/dev/null || echo "000")
-  if [ "${HTTP_STATUS}" = "200" ]; then
-    echo "  Backend ready (attempt ${i})"
-    break
-  fi
-  if [ "${i}" -eq 30 ]; then
-    echo "  ERROR: Backend not reachable at ${OPENAPI_URL} after 30 attempts" >&2
-    exit 1
-  fi
-  sleep 1
-done
-
-# Generate types
-echo "→ Generating TypeScript types → ${OUTPUT_FILE} ..."
+echo "→ Generating TypeScript types from $(basename "${INPUT_FILE}") → ${OUTPUT_FILE} ..."
 mkdir -p "$(dirname "${OUTPUT_FILE}")"
-if ! npx --yes openapi-typescript "${OPENAPI_URL}" -o "${OUTPUT_FILE}" 2>&1; then
+
+if ! npx --yes openapi-typescript "${INPUT_FILE}" -o "${OUTPUT_FILE}" 2>&1; then
   echo "  ERROR: openapi-typescript failed" >&2
   exit 1
 fi

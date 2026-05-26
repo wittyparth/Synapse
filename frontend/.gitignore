@@ -41,5 +41,8 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
+# Generated API spec
+/openapi.json
+
 # Bun
 bun.lockb

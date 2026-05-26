@@ -7,10 +7,10 @@ import { backendFetch, BackendApiError } from "@/lib/server-api";
 
 async function handleRequest(request: NextRequest, method: string) {
   try {
-    // Reconstruct the backend path from the Next.js route segments
+    // Pass the full path to the backend (which is mounted at /api/v1)
     // e.g., /api/v1/knowledge/entities/abc → backend: /api/v1/knowledge/entities/abc
     const url = new URL(request.url);
-    const pathSegments = url.pathname.replace(/^\/api/, "");
+    const pathSegments = url.pathname;
     const searchParams = url.searchParams.toString();
     const backendPath = searchParams ? `${pathSegments}?${searchParams}` : pathSegments;
 

@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "fetch-openapi": "bash scripts/fetch-openapi.sh",
+    "generate-api-types": "bash scripts/generate-api-types.sh",
+    "regenerate-api": "bash scripts/regenerate-api.sh",
     "dev": "next dev -p 3000",
     "build": "next build",
     "start": "next start -p 3000",
