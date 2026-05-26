@@ -15,6 +15,24 @@ from app.worker.celery_app import celery_app
 logger = logging.getLogger(__name__)
 
 
+@celery_app.task
+def nightly_consolidation_all() -> None:
+    """Trigger nightly consolidation for all active organizations."""
+    try:
+        asyncio.run(_run_nightly_consolidation_all())
+    except Exception as exc:
+        logger.exception("Global nightly consolidation trigger failed: %s", exc)
+
+
+@celery_app.task
+def staleness_check_all() -> None:
+    """Trigger staleness check for all active organizations."""
+    try:
+        asyncio.run(_run_staleness_check_all())
+    except Exception as exc:
+        logger.exception("Global staleness check trigger failed: %s", exc)
+
+
 @celery_app.task(bind=True, max_retries=2, soft_time_limit=900, time_limit=1080)
 def nightly_consolidation(self: Any, organization_id: str) -> dict[str, Any]:
     """Nightly knowledge graph consolidation for an organization."""
@@ -103,6 +121,32 @@ async def _run_decision_extraction(document_id: str, organization_id: str) -> di
             "decisions_found": len(decisions),
             "decisions": decisions,
         }
+
+
+async def _run_nightly_consolidation_all() -> None:
+    """Query all active organizations and trigger nightly consolidation for each."""
+    from app.db.session import get_worker_db_context
+    from app.db.models.organization import Organization
+    from sqlmodel import select
+
+    async with get_worker_db_context() as db:
+        res = await db.execute(select(Organization))
+        orgs = res.scalars().all()
+        for org in orgs:
+            nightly_consolidation.delay(str(org.id))
+
+
+async def _run_staleness_check_all() -> None:
+    """Query all active organizations and trigger staleness check for each."""
+    from app.db.session import get_worker_db_context
+    from app.db.models.organization import Organization
+    from sqlmodel import select
+
+    async with get_worker_db_context() as db:
+        res = await db.execute(select(Organization))
+        orgs = res.scalars().all()
+        for org in orgs:
+            staleness_check.delay(str(org.id))
 
 
 class LLMStub:

@@ -74,3 +74,62 @@ class TestCeleryAppConfiguration:
 
         assert celery_app is not None
         assert celery_app.main == "synapse"
+
+
+class TestAgentWorkerTasks:
+    """Tests for agent Celery tasks."""
+
+    def test_nightly_consolidation_all(self):
+        """Test nightly_consolidation_all task dispatches tasks for all organizations."""
+        from app.worker.tasks.agent_tasks import nightly_consolidation_all, nightly_consolidation
+        from app.db.models.organization import Organization
+        from unittest.mock import MagicMock, AsyncMock
+
+        mock_org = Organization(id="11111111-1111-1111-1111-111111111111", name="Test Org")
+        mock_scalars = MagicMock()
+        mock_scalars.all.return_value = [mock_org]
+        mock_execute_res = MagicMock()
+        mock_execute_res.scalars.return_value = mock_scalars
+
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = mock_execute_res
+
+        # We mock __aenter__ and __aexit__ since it is used as an async context manager
+        mock_context = MagicMock()
+        mock_context.__aenter__.return_value = mock_db
+        mock_context.__aexit__.return_value = None
+
+        with (
+            patch("app.db.session.get_worker_db_context", return_value=mock_context),
+            patch.object(nightly_consolidation, "delay") as mock_delay,
+        ):
+            # Run the task directly (synchronously)
+            nightly_consolidation_all.run()
+            mock_delay.assert_called_once_with("11111111-1111-1111-1111-111111111111")
+
+    def test_staleness_check_all(self):
+        """Test staleness_check_all task dispatches tasks for all organizations."""
+        from app.worker.tasks.agent_tasks import staleness_check_all, staleness_check
+        from app.db.models.organization import Organization
+        from unittest.mock import MagicMock, AsyncMock
+
+        mock_org = Organization(id="22222222-2222-2222-2222-222222222222", name="Test Org 2")
+        mock_scalars = MagicMock()
+        mock_scalars.all.return_value = [mock_org]
+        mock_execute_res = MagicMock()
+        mock_execute_res.scalars.return_value = mock_scalars
+
+        mock_db = AsyncMock()
+        mock_db.execute.return_value = mock_execute_res
+
+        mock_context = MagicMock()
+        mock_context.__aenter__.return_value = mock_db
+        mock_context.__aexit__.return_value = None
+
+        with (
+            patch("app.db.session.get_worker_db_context", return_value=mock_context),
+            patch.object(staleness_check, "delay") as mock_delay,
+        ):
+            # Run the task directly (synchronously)
+            staleness_check_all.run()
+            mock_delay.assert_called_once_with("22222222-2222-2222-2222-222222222222")

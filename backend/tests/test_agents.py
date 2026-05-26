@@ -51,6 +51,17 @@ class TestSupervisorAgent:
         assert result["agent"] == "decision"
         assert result["confidence"] == 0.9
 
+    @pytest.mark.asyncio
+    async def test_dispatch_stream_fallback(self) -> None:
+        llm = AsyncMock()
+        llm.invoke = AsyncMock(return_value='{"category": "conflict", "confidence": 0.8, "reasoning": "checking conflicts"}')
+        agent = SupervisorAgent(llm=llm)
+        stream_results = []
+        async for chunk in agent.dispatch_stream("Are there conflicts?", organization_id=uuid4()):
+            stream_results.append(chunk)
+        assert len(stream_results) == 1
+        assert "Fell back to mock routing" in stream_results[0]
+
 
 class TestConsolidationAgent:
     """Tests for ConsolidationAgent."""

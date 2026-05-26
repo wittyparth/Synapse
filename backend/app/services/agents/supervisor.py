@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, AsyncGenerator
 from uuid import UUID
 
 import logfire
 from pydantic import BaseModel, Field
+from sqlmodel import select, or_
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +183,7 @@ class SupervisorAgent:
         user_id: UUID | None = None,
         db: Any = None,
     ) -> dict[str, Any]:
-        """Route query to sub-agent and return structured result with metadata.
+        """Route query to sub-agent, execute it, and return structured result with metadata.
 
         Logs routing decision to analytics_events table for dashboard visibility.
         Sets LangSmith project environment variable for the target agent.
@@ -194,7 +195,7 @@ class SupervisorAgent:
             db: Optional DB session for analytics logging.
 
         Returns:
-            Dict with agent name, routing decision metadata, and LangSmith project.
+            Dict with agent name, routing decision metadata, output response, and LangSmith project.
         """
         with logfire.span(
             "SupervisorAgent.dispatch",
@@ -230,14 +231,212 @@ class SupervisorAgent:
                 decision.confidence,
             )
 
+            response_text = ""
+
+            # Execute real sub-agent logic based on the routing decision
+            if db is not None:
+                try:
+                    if decision.category == "query":
+                        from app.services.query_reasoning import AnswerSynthesizer, HybridSearchService
+                        from app.rag.retrieval import RetrievalService
+                        from app.rag.embeddings import EmbeddingService
+                        from qdrant_client import AsyncQdrantClient
+                        from app.core.config import settings
+                        from app.repositories import entity_repo
+
+                        embedder = EmbeddingService(settings=settings.rag)
+                        qdrant_client = AsyncQdrantClient(
+                            host=settings.QDRANT_HOST,
+                            port=settings.QDRANT_PORT,
+                            api_key=settings.QDRANT_API_KEY or None,
+                        )
+                        retrieval = RetrievalService(qdrant_client=qdrant_client, embedder=embedder)
+                        hybrid_search = HybridSearchService(retrieval_service=retrieval, embedder=embedder)
+
+                        documents = await hybrid_search.search(query, organization_id)
+                        entities, _ = await entity_repo.search_entities(db, organization_id, query=query, limit=5)
+                        graph_entities = [
+                            {
+                                "id": str(e.id),
+                                "name": e.name,
+                                "entity_type": e.entity_type,
+                                "description": e.description,
+                            }
+                            for e in entities
+                        ]
+
+                        synthesizer = AnswerSynthesizer(self.llm)
+                        res = await synthesizer.synthesize(query, documents, graph_entities)
+                        response_text = res.get("answer", "")
+
+                    elif decision.category == "onboarding":
+                        from app.services.agents.onboarding import OnboardingAgent
+                        from app.db.models.analytics import OnboardingPath as DBOnboardingPath
+
+                        agent = OnboardingAgent(llm=self.llm, db_session=db)
+                        if any(k in query.lower() for k in ["generate", "path", "onboard", "orientation"]):
+                            role = "Software Engineer"
+                            if "product" in query.lower():
+                                role = "Product Manager"
+                            elif "designer" in query.lower():
+                                role = "Product Designer"
+                            path = await agent.generate_path(role=role, org_id=organization_id)
+                            db_path = DBOnboardingPath(
+                                organization_id=organization_id,
+                                created_for_user_id=user_id,
+                                role=role,
+                                steps=[s.model_dump() for s in path.steps],
+                            )
+                            db.add(db_path)
+                            await db.flush()
+
+                            resp = f"I have generated a new Onboarding Path for **{role}**.\n\n"
+                            resp += f"**Domains:** {', '.join(path.knowledge_domains)}\n"
+                            for step in path.steps:
+                                resp += f"- Step {step.order}: {step.title} ({step.estimated_minutes}m) — {step.query}\n"
+                            response_text = resp
+                        else:
+                            stmt = select(DBOnboardingPath).where(
+                                DBOnboardingPath.organization_id == organization_id
+                            ).order_by(DBOnboardingPath.created_at.desc()).limit(1)
+                            res = await db.execute(stmt)
+                            db_path = res.scalar_one_or_none()
+                            if db_path:
+                                ans = await agent.ask(db_path.id, query, organization_id, db)
+                                response_text = ans.get("answer", "I couldn't answer that.")
+                            else:
+                                response_text = "I couldn't find an onboarding path. Ask me to 'generate onboarding path' to begin!"
+
+                    elif decision.category == "conflict":
+                        from app.db.models.conflict import Conflict as DBConflict
+                        stmt = select(DBConflict).where(
+                            DBConflict.organization_id == organization_id
+                        ).order_by(DBConflict.created_at.desc()).limit(5)
+                        res = await db.execute(stmt)
+                        conflicts = res.scalars().all()
+                        if conflicts:
+                            resp = "**Active Inconsistencies/Conflicts:**\n\n"
+                            for c in conflicts:
+                                resp += f"- **{c.title}** [Severity: {c.severity.upper()}]: {c.description}\n"
+                            response_text = resp
+                        else:
+                            response_text = "No conflicts detected in your organization."
+
+                    elif decision.category == "decision":
+                        from app.db.models.decision import Decision as DBDecision
+                        if len(query) > 100:
+                            from app.services.agents.decision_extractor import DecisionExtractorAgent
+                            import uuid
+                            extractor = DecisionExtractorAgent(llm=self.llm, db_session=db)
+                            extracted = await extractor.extract(query, uuid.uuid4(), organization_id)
+                            if extracted:
+                                resp = "**Extracted Decisions:**\n\n"
+                                for d in extracted:
+                                    resp += f"- **{d['title']}** (Confidence: {d['extraction_confidence']:.2f}): {d['description']}\n"
+                                response_text = resp
+                            else:
+                                response_text = "No decisions could be extracted from the text."
+                        else:
+                            stmt = select(DBDecision).where(
+                                DBDecision.organization_id == organization_id
+                            ).where(
+                                or_(
+                                    DBDecision.title.ilike(f"%{query.strip()}%"),
+                                    DBDecision.description.ilike(f"%{query.strip()}%")
+                                )
+                            ).limit(5)
+                            res = await db.execute(stmt)
+                            decisions = res.scalars().all()
+                            if decisions:
+                                resp = "**Recent Decisions Captured:**\n\n"
+                                for d in decisions:
+                                    resp += f"- **{d.title}** (Status: {d.status}): {d.description}\n"
+                                response_text = resp
+                            else:
+                                response_text = "No matching decisions found."
+
+                    elif decision.category == "consolidation":
+                        from app.services.agents.consolidation import ConsolidationAgent
+                        from app.services.knowledge_graph.builder import GraphBuilder
+                        from app.repositories import entity_repo
+
+                        builder = GraphBuilder(db=db, llm=self.llm)
+                        agent = ConsolidationAgent(graph_builder=builder)
+                        if any(k in query.lower() for k in ["run", "trigger", "consolidate"]):
+                            res = await agent.run_consolidation(organization_id)
+                            response_text = f"Consolidation complete. Status: {res.get('status')}"
+                        else:
+                            _, total_ent = await entity_repo.search_entities(db, organization_id, query="", limit=1)
+                            response_text = f"Consolidation dashboard. Current Graph Size: {total_ent} entities. Say 'run consolidation' to trigger update."
+
+                except Exception as exc:
+                    logger.exception("Supervisor failed executing sub-agent %s: %s", decision.category, exc)
+                    response_text = f"Error executing {decision.category} agent: {exc}"
+            else:
+                response_text = f"Fell back to mock routing (category: {decision.category}) due to missing DB session."
+
             return {
                 "agent": decision.category,
                 "query": query,
                 "confidence": decision.confidence,
                 "reasoning": decision.reasoning,
+                "response": response_text,
                 "langsmith_project": langsmith_project,
                 "organization_id": str(organization_id),
             }
+
+    async def dispatch_stream(
+        self,
+        query: str,
+        organization_id: UUID,
+        user_id: UUID | None = None,
+        db: Any = None,
+    ) -> AsyncGenerator[str, None]:
+        """Route query to sub-agent and stream back results token-by-token or in chunks."""
+        decision = await self.route(query)
+        
+        # Only factual query agent natively streams token-by-token using synthesiser
+        if decision.category == "query" and db is not None:
+            try:
+                from app.services.query_reasoning import AnswerSynthesizer, HybridSearchService
+                from app.rag.retrieval import RetrievalService
+                from app.rag.embeddings import EmbeddingService
+                from qdrant_client import AsyncQdrantClient
+                from app.core.config import settings
+                from app.repositories import entity_repo
+
+                embedder = EmbeddingService(settings=settings.rag)
+                qdrant_client = AsyncQdrantClient(
+                    host=settings.QDRANT_HOST,
+                    port=settings.QDRANT_PORT,
+                    api_key=settings.QDRANT_API_KEY or None,
+                )
+                retrieval = RetrievalService(qdrant_client=qdrant_client, embedder=embedder)
+                hybrid_search = HybridSearchService(retrieval_service=retrieval, embedder=embedder)
+
+                documents = await hybrid_search.search(query, organization_id)
+                entities, _ = await entity_repo.search_entities(db, organization_id, query=query, limit=5)
+                graph_entities = [
+                    {
+                        "id": str(e.id),
+                        "name": e.name,
+                        "entity_type": e.entity_type,
+                        "description": e.description,
+                    }
+                    for e in entities
+                ]
+
+                synthesizer = AnswerSynthesizer(self.llm)
+                async for event in synthesizer.synthesize_stream(query, documents, graph_entities):
+                    if event["type"] == "token":
+                        yield event["data"]
+            except Exception as exc:
+                logger.exception("Supervisor failed streaming RAG query response: %s", exc)
+                yield f"Error streaming query response: {exc}"
+        else:
+            # Fall back to returning regular response in a single chunk
+            res = await self.dispatch(query, organization_id, user_id, db)
+            yield res.get("response", "")
 
     # ------------------------------------------------------------------
     # Private helpers
