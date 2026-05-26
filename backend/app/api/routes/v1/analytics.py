@@ -60,3 +60,15 @@ async def track_event(
 
     service = AnalyticsService(db=db)
     return await service.track_event(organization_id, event_type=event_type, actor_user_id=user.id)
+
+
+@router.get("/insights")
+async def search_insights(
+    db: DBSession,
+    user: CurrentUser,
+    organization_id: OrgID = None,
+) -> Any:
+    from app.services.analytics_service import AnalyticsService
+
+    service = AnalyticsService(db=db)
+    return await service.get_search_insights(organization_id)

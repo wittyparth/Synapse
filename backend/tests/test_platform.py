@@ -97,6 +97,20 @@ class TestAnalyticsService:
         assert "knowledge_gaps" in result
 
     @pytest.mark.asyncio
+    async def test_get_search_insights_returns_data(self) -> None:
+        with patch("app.repositories.analytics_repo.get_popular_queries", new=AsyncMock(return_value=[])), \
+             patch("app.repositories.analytics_repo.get_search_aggregate", new=AsyncMock(return_value={"zero_result_rate": 0.1, "avg_result_count": 5.2})), \
+             patch("app.repositories.analytics_repo.get_most_active_users", new=AsyncMock(return_value=[])), \
+             patch("app.repositories.analytics_repo.get_busiest_hours", new=AsyncMock(return_value=[])):
+            svc = AnalyticsService(db=MagicMock())
+            result = await svc.get_search_insights(uuid4())
+        assert "popular_queries" in result
+        assert "zero_result_rate" in result
+        assert "avg_result_count" in result
+        assert "most_active_users" in result
+        assert "busiest_hours" in result
+
+    @pytest.mark.asyncio
     async def test_track_event_returns_event_data(self) -> None:
         mock_event = _make_mock_obj(id=uuid4(), event_type="test.event", organization_id=uuid4())
         with patch("app.repositories.analytics_repo.create_event", new=AsyncMock(return_value=mock_event)), \
