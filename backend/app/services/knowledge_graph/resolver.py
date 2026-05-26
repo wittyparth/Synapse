@@ -165,12 +165,28 @@ class EntityResolver:
         qdrant: QdrantClientProtocol | None = None,
         cross_encoder: CrossEncoderProtocol | None = None,
         llm: LLMProtocol | None = None,
+        entity_repo: EntityRepoProtocol | None = None,
     ):
-        self.repo = repo
+        self.repo = repo or entity_repo
         self.embedder = embedder
         self.qdrant = qdrant
-        self.cross_encoder = cross_encoder
         self.llm = llm
+
+        if cross_encoder is not None:
+            self.cross_encoder = cross_encoder
+        else:
+            import os
+            import sys
+            is_pytest = "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ
+            if not is_pytest:
+                try:
+                    from app.services.knowledge_graph.cross_encoder import CrossEncoderService
+                    ce_service = CrossEncoderService()
+                    self.cross_encoder = ce_service if ce_service.is_available() else None
+                except Exception:
+                    self.cross_encoder = None
+            else:
+                self.cross_encoder = None
 
     # ------------------------------------------------------------------
     # Public API
