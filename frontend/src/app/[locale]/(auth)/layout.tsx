@@ -22,7 +22,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         </div>
 
         <div className="relative z-10">
-          <Link href={ROUTES.HOME} className="flex items-center gap-2">
+          <Link href={ROUTES.LOGIN} className="flex items-center gap-2">
             <div className="bg-brand flex h-8 w-8 items-center justify-center rounded-lg">
               <Lock className="h-4 w-4 text-white" />
             </div>
@@ -75,7 +75,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
       {/* Right — form (contrasting background) */}
       <div className="flex flex-col bg-zinc-50 dark:bg-zinc-900/50">
         <div className="flex h-14 items-center justify-between px-4 sm:px-8">
-          <Link href={ROUTES.HOME} className="text-lg font-bold tracking-tight lg:hidden">
+          <Link href={ROUTES.LOGIN} className="text-lg font-bold tracking-tight lg:hidden">
             {APP_NAME}
           </Link>
           <div className="ml-auto">

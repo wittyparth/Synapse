@@ -42,7 +42,7 @@ export function useAuth() {
         }>("/auth/login", credentials);
         setUser(response.user);
         useAuthStore.getState().setAccessToken(response.access_token);
-        router.push(response.user.role === "admin" ? ROUTES.DASHBOARD : ROUTES.CHAT);
+        window.location.href = ROUTES.SYNAPSE_HOME;
         return response;
       } catch (error) {
         throw error;
@@ -50,7 +50,7 @@ export function useAuth() {
         setLoading(false);
       }
     },
-    [router, setUser, setLoading],
+    [setUser, setLoading],
   );
 
   const register = useCallback(async (data: RegisterRequest) => {

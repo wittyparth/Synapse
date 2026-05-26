@@ -6,11 +6,13 @@ import { ChevronRight } from "lucide-react";
 import { ROUTES } from "@/lib/constants";
 
 const ROUTE_LABELS: Record<string, string> = {
-  [ROUTES.DASHBOARD]: "Dashboard",
-  [ROUTES.CHAT]: "Chat",
-  [ROUTES.RAG]: "Knowledge Base",
-  [ROUTES.PROFILE]: "Profile",
-  "/settings": "Settings",
+  [ROUTES.SYNAPSE_HOME]: "Search",
+  [ROUTES.SYNAPSE_KNOWLEDGE]: "Knowledge Graph",
+  [ROUTES.SYNAPSE_DECISIONS]: "Decisions",
+  [ROUTES.SYNAPSE_CONFLICTS]: "Conflicts",
+  [ROUTES.SYNAPSE_CONNECTORS]: "Connectors",
+  [ROUTES.SYNAPSE_ANALYTICS]: "Analytics",
+  [ROUTES.SYNAPSE_ONBOARDING]: "Onboarding",
 };
 
 export function Breadcrumb() {

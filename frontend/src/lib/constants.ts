@@ -29,15 +29,7 @@ export const ROUTES = {
   HOME: "/",
   LOGIN: "/login",
   REGISTER: "/register",
-  DASHBOARD: "/dashboard",
-  CHAT: "/chat",
-  PROFILE: "/profile",
-  SETTINGS: "/settings",
-  RAG: "/rag",
-  ADMIN_RATINGS: "/admin/ratings",
-  ADMIN_CONVERSATIONS: "/admin/conversations",
-
-  // Synapse routes
+  SYNAPSE_HOME: "/synapse/search",
   SYNAPSE_KNOWLEDGE: "/synapse/knowledge",
   SYNAPSE_DECISIONS: "/synapse/decisions",
   SYNAPSE_CONFLICTS: "/synapse/conflicts",
@@ -47,8 +39,27 @@ export const ROUTES = {
   SYNAPSE_ONBOARDING: "/synapse/onboarding",
 } as const;
 
-// WebSocket URL (for chat - direct to backend, use wss:// in production)
-export const WS_URL = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
+const DEFAULT_BACKEND_URL = "http://localhost:8000";
+const DEFAULT_WS_URL = "ws://localhost:8000";
 
-// Backend API URL (public, for direct links like API docs)
-export const BACKEND_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+function toWebSocketUrl(url: string): string {
+  if (url.startsWith("https://")) {
+    return url.replace(/^https:\/\//, "wss://");
+  }
+  if (url.startsWith("http://")) {
+    return url.replace(/^http:\/\//, "ws://");
+  }
+  return DEFAULT_WS_URL;
+}
+
+// Browser-facing backend URL for direct links and streaming connections.
+export const BACKEND_URL =
+  process.env.NEXT_PUBLIC_API_URL ||
+  process.env.NEXT_PUBLIC_BACKEND_URL ||
+  DEFAULT_BACKEND_URL;
+
+// WebSocket URL (for chat - direct to backend, use wss:// in production)
+export const WS_URL =
+  process.env.NEXT_PUBLIC_WS_URL ||
+  process.env.NEXT_PUBLIC_BACKEND_WS_URL ||
+  toWebSocketUrl(BACKEND_URL);

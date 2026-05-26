@@ -3,42 +3,17 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
-import { ROUTES } from "@/lib/constants";
-import {
-  LayoutDashboard,
-  MessageSquare,
-  Database,
-  UserCircle,
-  Share2,
-  GitBranch,
-  AlertTriangle,
-  Cable,
-  Search,
-  BarChart3,
-  GraduationCap,
-} from "lucide-react";
+import { useAuth } from "@/hooks";
 import { useSidebarStore } from "@/stores";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetClose } from "@/components/ui";
-
-const navigation = [
-  { name: "Dashboard", href: ROUTES.DASHBOARD, icon: LayoutDashboard },
-  { name: "Chat", href: ROUTES.CHAT, icon: MessageSquare },
-  { name: "Knowledge Base", href: ROUTES.RAG, icon: Database },
-  { name: "Profile", href: ROUTES.PROFILE, icon: UserCircle },
-];
-
-const synapseNavigation = [
-  { name: "Knowledge Graph", href: ROUTES.SYNAPSE_KNOWLEDGE, icon: Share2 },
-  { name: "Decisions", href: ROUTES.SYNAPSE_DECISIONS, icon: GitBranch },
-  { name: "Conflicts", href: ROUTES.SYNAPSE_CONFLICTS, icon: AlertTriangle },
-  { name: "Connectors", href: ROUTES.SYNAPSE_CONNECTORS, icon: Cable },
-  { name: "Search", href: ROUTES.SYNAPSE_SEARCH, icon: Search },
-  { name: "Analytics", href: ROUTES.SYNAPSE_ANALYTICS, icon: BarChart3 },
-  { name: "Onboarding", href: ROUTES.SYNAPSE_ONBOARDING, icon: GraduationCap },
-];
+import { synapseNavigation } from "./navigation-config";
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
+  const { user } = useAuth();
+  const visibleNav = synapseNavigation.filter(
+    (item) => !item.adminOnly || user?.role === "admin",
+  );
 
   const navItem = (item: { name: string; href: string; icon: React.ComponentType<{ className?: string }> }) => {
     const isActive = pathname === item.href;
@@ -63,12 +38,7 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <nav className="flex-1 space-y-1 overflow-y-auto p-4">
-      {navigation.map(navItem)}
-      <div className="my-2 border-t" />
-      <p className="px-3 pt-2 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-        Synapse
-      </p>
-      {synapseNavigation.map(navItem)}
+      {visibleNav.map(navItem)}
     </nav>
   );
 }
