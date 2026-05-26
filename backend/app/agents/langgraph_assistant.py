@@ -95,6 +95,8 @@ class LangGraphAssistant:
     5. Repeat until agent provides final response
     """
 
+    _setup_done = False
+
     def __init__(
         self,
         model_name: str | None = None,
@@ -210,7 +212,7 @@ class LangGraphAssistant:
         logger.info("No tool calls - ending conversation")
         return "__end__"
 
-    def _build_graph(self) -> StateGraph:
+    def _build_graph(self, checkpointer=None) -> StateGraph:
         """Build and compile the LangGraph state graph."""
         workflow = StateGraph(AgentState)
 
@@ -227,7 +229,7 @@ class LangGraphAssistant:
         )
         workflow.add_edge("tools", "agent")
 
-        return workflow.compile(checkpointer=self._checkpointer)
+        return workflow.compile(checkpointer=checkpointer or self._checkpointer)
 
     @property
     def graph(self):
@@ -285,8 +287,16 @@ class LangGraphAssistant:
             }
         }
 
-        with logfire.span("LangGraphAssistant.run", model=self.model_name, thread_id=thread_id):
-            result = await self.graph.ainvoke({"messages": messages}, config=config)
+        conn_string = settings.DATABASE_URL_SYNC
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+        async with AsyncPostgresSaver.from_conn_string(conn_string) as checkpointer:
+            if not LangGraphAssistant._setup_done:
+                await checkpointer.setup()
+                LangGraphAssistant._setup_done = True
+
+            graph = self._build_graph(checkpointer=checkpointer)
+            with logfire.span("LangGraphAssistant.run", model=self.model_name, thread_id=thread_id):
+                result = await graph.ainvoke({"messages": messages}, config=config)
 
         # Extract the final response and tool events
         output = ""
@@ -341,22 +351,38 @@ class LangGraphAssistant:
 
         logger.info(f"Starting stream for user input: {user_input[:100]}...")
 
-        with logfire.span("LangGraphAssistant.stream", model=self.model_name, thread_id=thread_id):
-            async for stream_mode, data in self.graph.astream(
-                {"messages": messages},
-                config=config,
-                stream_mode=["messages", "updates"],
-            ):
-                yield stream_mode, data
+        conn_string = settings.DATABASE_URL_SYNC
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+        async with AsyncPostgresSaver.from_conn_string(conn_string) as checkpointer:
+            if not LangGraphAssistant._setup_done:
+                await checkpointer.setup()
+                LangGraphAssistant._setup_done = True
+
+            graph = self._build_graph(checkpointer=checkpointer)
+            with logfire.span("LangGraphAssistant.stream", model=self.model_name, thread_id=thread_id):
+                async for stream_mode, data in graph.astream(
+                    {"messages": messages},
+                    config=config,
+                    stream_mode=["messages", "updates"],
+                ):
+                    yield stream_mode, data
 
 
-def get_agent() -> LangGraphAssistant:
+def get_agent(
+    model_name: str | None = None,
+    temperature: float | None = None,
+    system_prompt: str | None = None,
+) -> LangGraphAssistant:
     """Factory function to create a LangGraphAssistant.
 
     Returns:
         Configured LangGraphAssistant instance.
     """
-    return LangGraphAssistant()
+    return LangGraphAssistant(
+        model_name=model_name,
+        temperature=temperature,
+        system_prompt=system_prompt,
+    )
 
 
 async def run_agent(
