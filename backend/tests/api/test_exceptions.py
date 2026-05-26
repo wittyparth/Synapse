@@ -87,7 +87,7 @@ async def test_register_duplicate_email_returns_409(error_client: AsyncClient):
         f"{settings.API_V1_STR}/auth/register",
         json={
             "email": "existing@example.com",
-            "password": "password123",
+            "password": "Password123!",
             "full_name": "Test User",
         },
     )

@@ -84,7 +84,7 @@ async def test_login_success(client_with_mock_service: AsyncClient):
     """Test successful login."""
     response = await client_with_mock_service.post(
         f"{settings.API_V1_STR}/auth/login",
-        data={"username": "test@example.com", "password": "password123"},
+        data={"username": "test@example.com", "password": "Password123!"},
     )
     assert response.status_code == 200
     data = response.json()
@@ -119,7 +119,7 @@ async def test_register_success(client_with_mock_service: AsyncClient):
         f"{settings.API_V1_STR}/auth/register",
         json={
             "email": "new@example.com",
-            "password": "password123",
+            "password": "Password123!",
             "full_name": "New User",
         },
     )
@@ -144,7 +144,7 @@ async def test_register_duplicate_email(
         f"{settings.API_V1_STR}/auth/register",
         json={
             "email": "existing@example.com",
-            "password": "password123",
+            "password": "Password123!",
             "full_name": "Test User",
         },
     )

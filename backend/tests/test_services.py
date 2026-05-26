@@ -98,7 +98,7 @@ class TestUserServicePostgresql:
 
             user_in = UserCreate(
                 email="new@example.com",
-                password="password123",
+                password="Password123!",
                 full_name="New User",
             )
             result = await user_service.register(user_in)
@@ -114,7 +114,7 @@ class TestUserServicePostgresql:
 
             user_in = UserCreate(
                 email="existing@example.com",
-                password="password123",
+                password="Password123!",
                 full_name="Test",
             )
 
@@ -189,7 +189,7 @@ class TestUserServicePostgresql:
             mock_repo.get_by_id = AsyncMock(return_value=mock_user)
             mock_repo.update = AsyncMock(return_value=mock_user)
 
-            user_update = UserUpdate(password="newpassword123")
+            user_update = UserUpdate(password="Newpassword123!")
             result = await user_service.update(mock_user.id, user_update)
 
             assert result == mock_user

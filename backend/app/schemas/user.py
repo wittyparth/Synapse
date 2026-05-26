@@ -1,10 +1,12 @@
 """User schemas."""
 
+import re
 from enum import StrEnum
 from uuid import UUID
 
 from pydantic import EmailStr, Field, field_validator
 
+from app.core.exceptions import ValidationError
 from app.schemas.base import BaseSchema, TimestampSchema
 
 
@@ -28,6 +30,18 @@ class UserBase(BaseSchema):
         return v.lower()
 
 
+def _validate_password_strength(v: str) -> str:
+    if not re.search(r"[A-Z]", v):
+        raise ValueError("Password must contain at least one uppercase letter")
+    if not re.search(r"[a-z]", v):
+        raise ValueError("Password must contain at least one lowercase letter")
+    if not re.search(r"\d", v):
+        raise ValueError("Password must contain at least one digit")
+    if not re.search(r"[!@#$%^&*(),.?\":{}|<>_\-]", v):
+        raise ValueError("Password must contain at least one special character")
+    return v
+
+
 class UserCreate(BaseSchema):
     """Schema for creating a user."""
 
@@ -40,6 +54,11 @@ class UserCreate(BaseSchema):
     @classmethod
     def normalize_email(cls, v: str) -> str:
         return v.lower()
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_strength(cls, v: str) -> str:
+        return _validate_password_strength(v)
 
 
 class UserUpdate(BaseSchema):
@@ -55,6 +74,13 @@ class UserUpdate(BaseSchema):
     @classmethod
     def normalize_email(cls, v: str | None) -> str | None:
         return v.lower() if v is not None else None
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_strength(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return _validate_password_strength(v)
 
 
 class UserRead(UserBase, TimestampSchema):
