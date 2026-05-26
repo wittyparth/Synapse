@@ -26,6 +26,7 @@ from app.db.models.document import UnifiedDocument
 from app.db.models.entity import GraphEntity, EntityAlias
 from app.db.models.conflict import Conflict, ExtractedClaim
 from app.db.models.staleness import StalenessReview
+from app.db.models.analytics import SearchQueryLog
 from app.schemas.conflict import ConflictCreate
 from app.services.knowledge_graph.extractor import EntityExtractor, ExtractedEntity, ExtractedRelationship
 from app.services.knowledge_graph.resolver import EntityResolver, ResolutionResult, ResolvableEntity
@@ -310,11 +311,11 @@ class ConsolidationAgent:
 
             for resolved in resolved_entities:
                 canonical_id = UUID(resolved["canonical_id"])
-                canonical = await entity_repo.get_current_entity_by_id(self.db, canonical_id)
+                canonical = await self.entity_repo.get_current_entity_by_id(self.db, canonical_id)
                 if canonical is None:
                     continue
 
-                aliases = await entity_repo.get_aliases_for_entity(self.db, canonical_id)
+                aliases = await self.entity_repo.get_aliases_for_entity(self.db, canonical_id)
                 alias_names = [a.alias_name for a in aliases]
 
                 contexts = []
@@ -339,7 +340,7 @@ class ConsolidationAgent:
                         synthesized = await self.llm.invoke(prompt)
                         synthesized = synthesized.strip()
                         if synthesized and synthesized != canonical.description:
-                            await entity_repo.version_entity(
+                            await self.entity_repo.version_entity(
                                 self.db,
                                 canonical_id,
                                 description=synthesized
@@ -399,11 +400,16 @@ class ConsolidationAgent:
             # Recalculate staleness score for newly resolved entities
             for resolved in state["resolved_entities"]:
                 ent_id = UUID(resolved["canonical_id"])
-                entity = await entity_repo.get_current_entity_by_id(self.db, ent_id)
+                entity = await self.entity_repo.get_current_entity_by_id(self.db, ent_id)
                 if not entity:
                     continue
 
-                age_days = (datetime.now(UTC) - entity.valid_from.replace(tzinfo=UTC)).days
+                valid_from = entity.valid_from
+                if valid_from.tzinfo is None:
+                    valid_from = valid_from.replace(tzinfo=UTC)
+                else:
+                    valid_from = valid_from.astimezone(UTC)
+                age_days = (datetime.now(UTC) - valid_from).days
                 
                 # Check for open conflicts
                 stmt = select(func.count()).select_from(Conflict).where(
@@ -418,14 +424,24 @@ class ConsolidationAgent:
                 stmt_log = select(func.count()).select_from(SearchQueryLog).where(
                     SearchQueryLog.organization_id == org_id,
                     SearchQueryLog.created_at >= thirty_days_ago,
-                    SearchQueryLog.query.ilike(f"%{entity.name}%")
+                    SearchQueryLog.query_text.ilike(f"%{entity.name}%")
                 )
                 access_count = await self.db.scalar(stmt_log) or 0
 
                 # Update frequency
-                versions = await entity_repo.get_entity_versions(self.db, ent_id)
+                versions = await self.entity_repo.get_entity_versions(self.db, ent_id)
                 if len(versions) > 1:
-                    span = (versions[0].valid_from - versions[-1].valid_from).days
+                    v_first = versions[0].valid_from
+                    v_last = versions[-1].valid_from
+                    if v_first.tzinfo is None:
+                        v_first = v_first.replace(tzinfo=UTC)
+                    else:
+                        v_first = v_first.astimezone(UTC)
+                    if v_last.tzinfo is None:
+                        v_last = v_last.replace(tzinfo=UTC)
+                    else:
+                        v_last = v_last.astimezone(UTC)
+                    span = (v_first - v_last).days
                     update_frequency = span / (len(versions) - 1)
                 else:
                     update_frequency = None
@@ -475,7 +491,11 @@ class ConsolidationAgent:
                 updated_date = doc.source_updated_at or doc.updated_at or doc.created_at
                 if not updated_date:
                     continue
-                age_days = (datetime.now(UTC) - updated_date.replace(tzinfo=UTC)).days
+                if updated_date.tzinfo is None:
+                    updated_date = updated_date.replace(tzinfo=UTC)
+                else:
+                    updated_date = updated_date.astimezone(UTC)
+                age_days = (datetime.now(UTC) - updated_date).days
 
                 stmt = select(func.count()).select_from(Conflict).where(
                     Conflict.organization_id == org_id,

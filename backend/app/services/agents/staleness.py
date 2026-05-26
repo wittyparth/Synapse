@@ -136,7 +136,11 @@ class StalenessAgent:
                     if not updated_date:
                         continue
                     
-                    age_days = (now - updated_date.replace(tzinfo=UTC)).days
+                    if updated_date.tzinfo is None:
+                        updated_date = updated_date.replace(tzinfo=UTC)
+                    else:
+                        updated_date = updated_date.astimezone(UTC)
+                    age_days = (now - updated_date).days
                     
                     # Contradiction check
                     stmt_conf = select(func.count()).select_from(Conflict).where(
@@ -203,7 +207,12 @@ class StalenessAgent:
 
                 for entity in entities:
                     total_entities_checked += 1
-                    age_days = (now - entity.valid_from.replace(tzinfo=UTC)).days
+                    valid_from = entity.valid_from
+                    if valid_from.tzinfo is None:
+                        valid_from = valid_from.replace(tzinfo=UTC)
+                    else:
+                        valid_from = valid_from.astimezone(UTC)
+                    age_days = (now - valid_from).days
                     
                     # Contradiction check
                     stmt_conf = select(func.count()).select_from(Conflict).where(
@@ -217,14 +226,24 @@ class StalenessAgent:
                     stmt_log = select(func.count()).select_from(SearchQueryLog).where(
                         SearchQueryLog.organization_id == org_id,
                         SearchQueryLog.created_at >= thirty_days_ago,
-                        SearchQueryLog.query.ilike(f"%{entity.name}%")
+                        SearchQueryLog.query_text.ilike(f"%{entity.name}%")
                     )
                     access_count = await self.db.scalar(stmt_log) or 0
 
                     # Update frequency
                     versions = await entity_repo.get_entity_versions(self.db, entity.id)
                     if len(versions) > 1:
-                        span = (versions[0].valid_from - versions[-1].valid_from).days
+                        v_first = versions[0].valid_from
+                        v_last = versions[-1].valid_from
+                        if v_first.tzinfo is None:
+                            v_first = v_first.replace(tzinfo=UTC)
+                        else:
+                            v_first = v_first.astimezone(UTC)
+                        if v_last.tzinfo is None:
+                            v_last = v_last.replace(tzinfo=UTC)
+                        else:
+                            v_last = v_last.astimezone(UTC)
+                        span = (v_first - v_last).days
                         update_frequency = span / (len(versions) - 1)
                     else:
                         update_frequency = None
