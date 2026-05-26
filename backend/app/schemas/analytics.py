@@ -111,3 +111,9 @@ class OnboardingPathRead(OnboardingPathBase, TimestampSchema):
     created_for_user_id: UUID | None = None
     generated_at: datetime | None = None
     completed_steps: int = 0
+
+
+class OnboardingAskRequest(BaseSchema):
+    """Schema for onboarding Q&A requests."""
+
+    question: str

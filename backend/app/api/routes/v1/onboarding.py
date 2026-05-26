@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query
 
 from app.api.deps import CurrentUser, DBSession, OrgID
-from app.schemas.analytics import OnboardingPathUpdate
+from app.schemas.analytics import OnboardingPathUpdate, OnboardingAskRequest
 
 router = APIRouter()
 
@@ -63,3 +63,29 @@ async def update_path(
 
     service = OnboardingService(db=db)
     return await service.update_path(path_id, data)
+
+
+@router.post("/{path_id}/ask")
+async def ask_question(
+    db: DBSession,
+    user: CurrentUser,
+    path_id: UUID,
+    data: OnboardingAskRequest,
+    organization_id: OrgID = None,
+) -> Any:
+    from app.services.onboarding_service import OnboardingService
+
+    service = OnboardingService(db=db)
+    return await service.ask_question(path_id, question=data.question, org_id=organization_id)
+
+
+@router.get("/{path_id}/progress")
+async def get_progress(
+    db: DBSession,
+    user: CurrentUser,
+    path_id: UUID,
+) -> Any:
+    from app.services.onboarding_service import OnboardingService
+
+    service = OnboardingService(db=db)
+    return await service.get_progress(path_id)
