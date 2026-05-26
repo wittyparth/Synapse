@@ -22,6 +22,7 @@ from uuid import UUID
 import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
+from app.core.config import settings
 from app.services.connectors.base import (
     BaseConnector,
     ConnectorAuthResult,
@@ -353,8 +354,8 @@ class ConfluenceConnector(BaseConnector):
 
     def __init__(self, connector_id: UUID, organization_id: UUID, config: dict[str, Any]) -> None:
         super().__init__(connector_id, organization_id, config)
-        self._client_id: str = config.get("client_id", "")
-        self._client_secret: str = config.get("client_secret", "")
+        self._client_id: str = config.get("client_id") or settings.CONFLUENCE_CLIENT_ID
+        self._client_secret: str = config.get("client_secret") or settings.CONFLUENCE_CLIENT_SECRET
         self._cloud_id: str | None = config.get("cloud_id")
 
     # ------------------------------------------------------------------

@@ -13,6 +13,7 @@ from uuid import UUID
 import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
+from app.core.config import settings
 from app.services.connectors.base import (
     BaseConnector,
     ConnectorAuthResult,
@@ -64,6 +65,8 @@ class SlackConnector(BaseConnector):
 
     def __init__(self, connector_id: UUID, organization_id: UUID, config: dict[str, Any]) -> None:
         super().__init__(connector_id, organization_id, config)
+        self._client_id: str = config.get("client_id") or settings.SLACK_CLIENT_ID
+        self._client_secret: str = config.get("client_secret") or settings.SLACK_CLIENT_SECRET
         self._client: httpx.AsyncClient | None = None
 
     def _get_client(self, access_token: str) -> httpx.AsyncClient:
@@ -92,7 +95,7 @@ class SlackConnector(BaseConnector):
     def get_authorization_url(self, redirect_uri: str, state: str) -> str:
         """Generate the Slack OAuth v2 authorization URL."""
         params = {
-            "client_id": self.config.get("client_id", ""),
+            "client_id": self._client_id,
             "redirect_uri": redirect_uri,
             "state": state,
             "scope": SLACK_SCOPES,
@@ -112,8 +115,8 @@ class SlackConnector(BaseConnector):
             response = await client.post(
                 SLACK_OAUTH_ACCESS_URL,
                 data={
-                    "client_id": self.config.get("client_id", ""),
-                    "client_secret": self.config.get("client_secret", ""),
+                    "client_id": self._client_id,
+                    "client_secret": self._client_secret,
                     "code": code,
                     "redirect_uri": redirect_uri,
                 },
@@ -145,8 +148,8 @@ class SlackConnector(BaseConnector):
             response = await client.post(
                 SLACK_OAUTH_ACCESS_URL,
                 data={
-                    "client_id": self.config.get("client_id", ""),
-                    "client_secret": self.config.get("client_secret", ""),
+                    "client_id": self._client_id,
+                    "client_secret": self._client_secret,
                     "grant_type": "refresh_token",
                     "refresh_token": refresh_token,
                 },
