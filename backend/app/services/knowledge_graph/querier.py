@@ -98,6 +98,15 @@ class GraphQuerier:
             "neighbors": neighbors,
         }
 
+    async def find_by_name(
+        self,
+        name: str,
+        org_id: UUID,
+    ) -> dict[str, Any] | None:
+        """Find a single entity by name (ILIKE search, returns first match)."""
+        entities, _ = await entity_repo.search_entities(self.db, org_id, query=name.strip(), limit=1)
+        return _entity_to_dict(entities[0]) if entities else None
+
     # ------------------------------------------------------------------
     # Subgraph (visualization)
     # ------------------------------------------------------------------

@@ -156,6 +156,44 @@ RULES:
     # Public API
     # ------------------------------------------------------------------
 
+    async def extract_from_query(
+        self,
+        query: str,
+        llm: Any,
+        *,
+        model: str | None = None,
+    ) -> list[str]:
+        """Extract entity names from a user query string using the LLM.
+
+        Returns a list of canonical entity names mentioned in the query.
+        """
+        from app.core.config import settings
+
+        prompt = (
+            "Extract the names of known entities (people, projects, technologies, "
+            "teams, documents, products) from this query. Return ONLY a JSON array "
+            "of strings, nothing else. If no entities are found, return an empty array.\n\n"
+            f"Query: {query}"
+        )
+        response = await llm.chat.completions.create(
+            model=model or self.model_name,
+            messages=[
+                {"role": "system", "content": "You extract entity names from search queries. Respond ONLY with a JSON array of strings."},
+                {"role": "user", "content": prompt},
+            ],
+            max_tokens=256,
+        )
+        content: str | None = response.choices[0].message.content
+        if not content:
+            return []
+        import json
+
+        try:
+            names = json.loads(content)
+            return list(names) if isinstance(names, list) else []
+        except (json.JSONDecodeError, TypeError):
+            return []
+
     async def extract_batch(
         self,
         chunks: list[str],

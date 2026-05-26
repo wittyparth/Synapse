@@ -8,18 +8,30 @@ POST   /search/related       Find documents related to a given doc
 
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterable
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from sqlalchemy import select
 
-from app.api.deps import CurrentUser, DBSession, OrgID, RetrievalSvc
-from app.core.exceptions import AuthorizationError
+from app.api.deps import (
+    CurrentUser,
+    DBSession,
+    HybridSearchSvc,
+    LLMClientDeps,
+    MultiHopRetrieverSvc,
+    OrgID,
+    RetrievalSvc,
+)
+from app.core.exceptions import AuthorizationError, NotFoundError
 from app.schemas.search import (
     RelatedRequest,
     RelatedResponse,
     RelatedItem,
+    SearchMode,
     SearchRequest,
     SearchResponse,
     SearchCitation,
@@ -51,29 +63,27 @@ async def ask_question(
     user: CurrentUser,
     body: SearchRequest,
     retrieval: RetrievalSvc,
+    hybrid_search: HybridSearchSvc,
+    multi_hop: MultiHopRetrieverSvc,
+    llm: LLMClientDeps,
     organization_id: OrgID = None,
 ) -> Any:
-    """Submit a natural language question and get an answer with citations."""
+    """Submit a natural language question and get an LLM-synthesized answer with citations."""
     await _validate_org_access(db, user, organization_id)
 
     collection = f"org_{organization_id}_documents"
 
-    results = await retrieval.retrieve(
-        query=body.query,
-        collection_name=collection,
-        limit=8,
-    )
-
-    citations = [
-        SearchCitation(
-            title=(r.metadata.get("title") or r.metadata.get("filename", "Untitled")),
-            source_type=r.metadata.get("source_type", "unknown"),
-            source_id=r.parent_doc_id or "",
-            relevance_score=r.score,
-            excerpt=r.content[:200] if r.content else "",
-        )
-        for r in results
-    ]
+    match body.mode:
+        case SearchMode.MULTI_HOP:
+            documents = await multi_hop.search(body.query, organization_id)
+        case SearchMode.HYBRID:
+            documents = await hybrid_search.search(body.query, organization_id)
+        case _:
+            documents = await retrieval.retrieve(
+                query=body.query,
+                collection_name=collection,
+                limit=8,
+            )
 
     from app.repositories import entity_repo
 
@@ -81,42 +91,92 @@ async def ask_question(
         db, organization_id, query=body.query, limit=5
     )
 
-    answer: str
-    if citations:
-        answer = (
-            f"I found {len(citations)} relevant source{'s' if len(citations) != 1 else ''} "
-            f"related to your question. The top result mentions: "
-            f"\"{citations[0].excerpt[:120]}...\""
-        )
-    else:
-        answer = "I couldn't find any relevant information in the connected knowledge sources."
+    graph_entities = [
+        {
+            "id": str(e.id),
+            "name": e.name,
+            "entity_type": e.entity_type,
+            "description": e.description,
+        }
+        for e in entities
+    ]
+
+    from app.services.query_reasoning import AnswerSynthesizer
+
+    synthesizer = AnswerSynthesizer(llm)
+    result = await synthesizer.synthesize(body.query, documents, graph_entities)
 
     return SearchResponse(
         query=body.query,
-        answer=answer,
-        citations=citations,
-        entities=[
-            {
-                "id": str(e.id),
-                "name": e.name,
-                "entity_type": e.entity_type,
-                "description": e.description,
-            }
-            for e in entities
+        answer=result["answer"],
+        citations=[
+            SearchCitation(
+                title=c.get("title", "Untitled"),
+                source_type=c.get("source_type", "unknown"),
+                source_id=c.get("source_id", ""),
+                relevance_score=c.get("relevance_score", 0.0),
+                excerpt=c.get("excerpt", ""),
+            )
+            for c in result.get("citations", [])
         ],
+        entities=graph_entities,
     )
 
 
-@router.post("/ask/stream")
+@router.post("/ask/stream", response_class=EventSourceResponse)
 async def ask_question_stream(
     db: DBSession,
     user: CurrentUser,
     body: SearchRequest,
+    retrieval: RetrievalSvc,
+    hybrid_search: HybridSearchSvc,
+    llm: LLMClientDeps,
     organization_id: OrgID = None,
-) -> Any:
-    """SSE streaming answer generation (placeholder for future)."""
+) -> AsyncIterable[ServerSentEvent]:
+    """SSE streaming answer generation.
+
+    Streams tokens as ``token`` events, then sends ``citations`` and ``done`` events.
+    Browser consumers use ``EventSource`` or ``fetch`` with ``ReadableStream``.
+    """
     await _validate_org_access(db, user, organization_id)
-    return {"status": "streaming requires WebSocket integration"}
+    collection = f"org_{organization_id}_documents"
+
+    match body.mode:
+        case SearchMode.HYBRID:
+            documents = await hybrid_search.search(body.query, organization_id)
+        case _:
+            documents = await retrieval.retrieve(
+                query=body.query,
+                collection_name=collection,
+                limit=8,
+            )
+
+    from app.repositories import entity_repo
+
+    entities, _ = await entity_repo.search_entities(
+        db, organization_id, query=body.query, limit=5
+    )
+    graph_entities = [
+        {
+            "id": str(e.id),
+            "name": e.name,
+            "entity_type": e.entity_type,
+            "description": e.description,
+        }
+        for e in entities
+    ]
+
+    from app.services.query_reasoning import AnswerSynthesizer
+
+    synthesizer = AnswerSynthesizer(llm)
+    event_id = 0
+    async for event in synthesizer.synthesize_stream(body.query, documents, graph_entities):
+        event_id += 1
+        yield ServerSentEvent(
+            raw_data=event["data"] if isinstance(event["data"], str) else json.dumps(event["data"]),
+            event=event["type"],
+            id=str(event_id),
+        )
 
 
 @router.get("/suggest", response_model=SuggestResponse)
@@ -158,15 +218,22 @@ async def related_documents(
     retrieval: RetrievalSvc,
     organization_id: OrgID = None,
 ) -> Any:
-    """Find documents related to a given document."""
+    """Find documents related to a given document using semantic similarity."""
     await _validate_org_access(db, user, organization_id)
+
+    from app.db.models.rag_document import RAGDocument
+
+    doc = await db.get(RAGDocument, body.document_id)
+    if not doc:
+        raise NotFoundError(f"Document {body.document_id} not found")
+    query_text = doc.filename
 
     collection = f"org_{organization_id}_documents"
 
     results = await retrieval.retrieve(
-        query="",
+        query=query_text,
         collection_name=collection,
-        limit=body.limit,
+        limit=body.limit + 1,
     )
 
     items = [

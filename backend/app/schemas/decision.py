@@ -26,7 +26,7 @@ class DecisionBase(BaseSchema):
 class DecisionCreate(DecisionBase):
     """Schema for creating a decision."""
 
-    organization_id: UUID
+    organization_id: UUID | None = None  # Injected by route from OrgID dependency
 
 
 class DecisionUpdate(BaseSchema):
@@ -72,7 +72,7 @@ class DecisionOptionBase(BaseSchema):
 class DecisionOptionCreate(DecisionOptionBase):
     """Schema for creating a decision option."""
 
-    decision_id: UUID
+    decision_id: UUID | None = None  # Injected by route from path param
 
 
 class DecisionOptionUpdate(BaseSchema):
@@ -107,7 +107,7 @@ class DecisionOutcomeBase(BaseSchema):
 class DecisionOutcomeCreate(DecisionOutcomeBase):
     """Schema for creating a decision outcome."""
 
-    decision_id: UUID
+    decision_id: UUID | None = None  # Injected by route from path param
 
 
 class DecisionOutcomeUpdate(BaseSchema):

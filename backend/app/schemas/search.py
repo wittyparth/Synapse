@@ -2,15 +2,33 @@
 
 from uuid import UUID
 
+from enum import StrEnum
+
 from pydantic import Field
 
 from app.schemas.base import BaseSchema
+
+
+class SearchMode(StrEnum):
+    """Search mode for the /search/ask endpoint."""
+
+    SIMPLE = "simple"
+    HYBRID = "hybrid"
+    MULTI_HOP = "multi_hop"
 
 
 class SearchRequest(BaseSchema):
     """Request body for the search/ask endpoint."""
 
     query: str = Field(..., min_length=1, max_length=1024, description="Search query")
+    mode: SearchMode = Field(
+        default=SearchMode.HYBRID,
+        description=(
+            "Search strategy: simple (vector-only), "
+            "hybrid (dense+sparse+rerank), "
+            "multi_hop (decompose complex queries into sub-questions)"
+        ),
+    )
 
 
 class SearchCitation(BaseSchema):

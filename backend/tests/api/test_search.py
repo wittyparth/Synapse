@@ -134,7 +134,7 @@ class TestAskEndpoint:
         assert len(data["citations"]) > 0
         assert data["citations"][0]["title"] == "Test Document"
         mock_retrieval.retrieve.assert_called_once()
-        mock_llm.invoke.assert_called_once()
+        assert mock_llm.invoke.call_count == 2
 
     @pytest.mark.anyio
     async def test_ask_empty_search_results(

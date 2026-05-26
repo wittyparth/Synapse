@@ -12,14 +12,15 @@ GET    /decisions/search              Search decisions
 GET    /decisions/timeline            Decision timeline
 """
 
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import select
 
-from app.api.deps import CurrentUser, DBSession, OrgID
+from app.api.deps import CurrentUser, DBSession, OrgID, require_org_role
 from app.core.exceptions import AuthorizationError
+from app.db.models.organization import OrganizationMemberRole
 from app.schemas.decision import (
     DecisionCreate,
     DecisionOptionCreate,
@@ -53,9 +54,9 @@ async def create_decision(
     user: CurrentUser,
     data: DecisionCreate,
     organization_id: OrgID = None,
+    _: Annotated[None, Depends(require_org_role(OrganizationMemberRole.MEMBER))] = None,
 ) -> Any:
     """Create a new decision (manual entry)."""
-    await _validate_org_access(db, user, organization_id)
     service = DecisionService(db)
     create_data = data.model_copy(update={"organization_id": organization_id})
     decision = await service.create(create_data, user_id=user.id)
@@ -153,10 +154,13 @@ async def update_decision(
     data: DecisionUpdate,
 ) -> Any:
     """Update a decision's metadata or status."""
-    # Fetch first to verify org access
     service = DecisionService(db)
     decision = await service.get(decision_id)
+    # Fetch the decision's org, then verify user belongs to it with sufficient role
     await _validate_org_access(db, user, decision.organization_id)
+    await require_org_role(OrganizationMemberRole.MEMBER)(
+        db, user, organization_id=decision.organization_id
+    )
     updated = await service.update(decision_id, data)
     return {"id": str(updated.id), "status": "updated"}
 
@@ -167,6 +171,7 @@ async def add_decision_option(
     user: CurrentUser,
     decision_id: UUID,
     data: DecisionOptionCreate,
+    _: Annotated[None, Depends(require_org_role(OrganizationMemberRole.MEMBER))] = None,
 ) -> Any:
     """Add an option to a decision."""
     service = DecisionService(db)
@@ -176,39 +181,13 @@ async def add_decision_option(
     return {"id": str(updated.id), "status": "option_added"}
 
 
-@router.get("/{decision_id}/options")
-async def list_decision_options(
-    db: DBSession,
-    user: CurrentUser,
-    decision_id: UUID,
-) -> Any:
-    """List options for a decision."""
-    service = DecisionService(db)
-    decision = await service.get(decision_id)
-    await _validate_org_access(db, user, decision.organization_id)
-    options = await service.get_options(decision_id)
-    return {
-        "items": [
-            {
-                "id": str(o.id),
-                "title": o.title,
-                "description": o.description,
-                "pros": o.pros,
-                "cons": o.cons,
-                "is_chosen": o.is_chosen,
-                "rank": o.rank,
-            }
-            for o in options
-        ]
-    }
-
-
 @router.post("/{decision_id}/outcomes", status_code=status.HTTP_201_CREATED)
 async def add_decision_outcome(
     db: DBSession,
     user: CurrentUser,
     decision_id: UUID,
     data: DecisionOutcomeCreate,
+    _: Annotated[None, Depends(require_org_role(OrganizationMemberRole.MEMBER))] = None,
 ) -> Any:
     """Log an outcome for a decision."""
     service = DecisionService(db)
