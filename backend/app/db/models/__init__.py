@@ -21,7 +21,7 @@ from app.db.models.document import UnifiedDocument, DocumentChunk
 from app.db.models.entity import GraphEntity, EntityAlias
 from app.db.models.relationship import GraphRelationship
 from app.db.models.decision import Decision, DecisionOption, DecisionOutcome
-from app.db.models.conflict import Conflict, ConflictEvidence
+from app.db.models.conflict import Conflict, ConflictEvidence, ExtractedClaim
 from app.db.models.staleness import StalenessReview
 from app.db.models.evaluation import EvaluationRun, EvaluationResult
 from app.db.models.analytics import SearchQueryLog, AnalyticsEvent, OnboardingPath
@@ -58,6 +58,7 @@ __all__ = [
     "DecisionOutcome",
     "Conflict",
     "ConflictEvidence",
+    "ExtractedClaim",
     "StalenessReview",
     "EvaluationRun",
     "EvaluationResult",

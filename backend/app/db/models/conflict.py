@@ -97,3 +97,43 @@ class ConflictEvidence(SQLModel, table=True):
 
     def __repr__(self) -> str:
         return f"<ConflictEvidence(id={self.id}, conflict={self.conflict_id}, type={self.evidence_type})>"
+
+
+class ExtractedClaim(TimestampMixin, SQLModel, table=True):
+    """A claim extracted from a document, used for conflict/contradiction detection."""
+
+    __tablename__ = "extracted_claims"
+
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        sa_column=Column(PG_UUID(as_uuid=True), primary_key=True),
+    )
+    organization_id: uuid.UUID = Field(
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("organizations.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    document_id: uuid.UUID | None = Field(
+        default=None,
+        sa_column=Column(
+            PG_UUID(as_uuid=True),
+            ForeignKey("unified_documents.id", ondelete="CASCADE"),
+            nullable=True,
+            index=True,
+        )
+    )
+    claim_text: str = Field(sa_column=Column(Text, nullable=False))
+    subject: str | None = Field(default=None, max_length=512)
+    predicate: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    certainty: str | None = Field(default="definitive", max_length=20)  # definitive|tentative|ambiguous
+    vector_point_id: uuid.UUID | None = Field(
+        default=None,
+        sa_column=Column(PG_UUID(as_uuid=True), nullable=True),
+    )
+
+    def __repr__(self) -> str:
+        return f"<ExtractedClaim(id={self.id}, org={self.organization_id}, document={self.document_id})>"
+
