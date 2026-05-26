@@ -63,28 +63,30 @@ export default function NewDecisionPage() {
       const result = await apiClient.post<{ id: string }>("/v1/decisions", {
         title: title.trim(),
         description: description.trim(),
-        decided_by: decidedBy.trim() || undefined,
-        chosen_option: chosenOption.trim() || undefined,
         tags: tags
           .split(",")
           .map((t) => t.trim())
           .filter(Boolean),
-        options: options
-          .filter((o) => o.title.trim())
-          .map((o) => ({
-            title: o.title.trim(),
-            description: o.description.trim() || undefined,
-            pros: o.pros
-              .split("\n")
-              .map((p) => p.trim())
-              .filter(Boolean),
-            cons: o.cons
-              .split("\n")
-              .map((c) => c.trim())
-              .filter(Boolean),
-          })),
       });
-      router.push(`${ROUTES.SYNAPSE_DECISIONS}/${result.id}`);
+      const decisionId = result.id;
+
+      const validOptions = options.filter((o) => o.title.trim());
+      for (const option of validOptions) {
+        await apiClient.post(`/v1/decisions/${decisionId}/options`, {
+          title: option.title.trim(),
+          description: option.description.trim() || undefined,
+          pros: option.pros
+            .split("\n")
+            .map((p) => p.trim())
+            .filter(Boolean),
+          cons: option.cons
+            .split("\n")
+            .map((c) => c.trim())
+            .filter(Boolean),
+        });
+      }
+
+      router.push(`${ROUTES.SYNAPSE_DECISIONS}/${decisionId}`);
     } catch (err) {
       setError(
         err instanceof ApiError

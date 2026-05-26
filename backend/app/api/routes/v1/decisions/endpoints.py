@@ -52,11 +52,13 @@ async def create_decision(
     db: DBSession,
     user: CurrentUser,
     data: DecisionCreate,
+    organization_id: OrgID = None,
 ) -> Any:
     """Create a new decision (manual entry)."""
-    _validate_org_access(db, user, data.organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = DecisionService(db)
-    decision = await service.create(data, user_id=user.id)
+    create_data = data.model_copy(update={"organization_id": organization_id})
+    decision = await service.create(create_data, user_id=user.id)
     return {
         "id": str(decision.id),
         "title": decision.title,
@@ -77,7 +79,7 @@ async def list_decisions(
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
     """List decisions with optional filters."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = DecisionService(db)
     decisions = await service.list(
         organization_id,
@@ -94,8 +96,10 @@ async def get_decision(
     db: DBSession,
     user: CurrentUser,
     decision_id: UUID,
+    organization_id: OrgID = None,
 ) -> Any:
     """Get a decision with its options and outcomes."""
+    await _validate_org_access(db, user, organization_id)
     service = DecisionService(db)
     decision = await service.get(decision_id)
     options = await service.get_options(decision_id)
@@ -152,7 +156,7 @@ async def update_decision(
     # Fetch first to verify org access
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(db, user, decision.organization_id)
+    await _validate_org_access(db, user, decision.organization_id)
     updated = await service.update(decision_id, data)
     return {"id": str(updated.id), "status": "updated"}
 
@@ -167,7 +171,7 @@ async def add_decision_option(
     """Add an option to a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(db, user, decision.organization_id)
+    await _validate_org_access(db, user, decision.organization_id)
     updated = await service.add_option(decision_id, data)
     return {"id": str(updated.id), "status": "option_added"}
 
@@ -181,7 +185,7 @@ async def list_decision_options(
     """List options for a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(db, user, decision.organization_id)
+    await _validate_org_access(db, user, decision.organization_id)
     options = await service.get_options(decision_id)
     return {
         "items": [
@@ -209,7 +213,7 @@ async def add_decision_outcome(
     """Log an outcome for a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(db, user, decision.organization_id)
+    await _validate_org_access(db, user, decision.organization_id)
     updated = await service.add_outcome(decision_id, data, user_id=user.id)
     return {"id": str(updated.id), "status": "outcome_logged"}
 
@@ -223,7 +227,7 @@ async def list_decision_outcomes(
     """List outcomes for a decision."""
     service = DecisionService(db)
     decision = await service.get(decision_id)
-    _validate_org_access(db, user, decision.organization_id)
+    await _validate_org_access(db, user, decision.organization_id)
     outcomes = await service.get_outcomes(decision_id)
     return {
         "items": [
@@ -252,7 +256,7 @@ async def search_decisions(
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
     """Search decisions by text, entity, or date range."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = DecisionService(db)
     from datetime import date
 
@@ -291,7 +295,7 @@ async def decision_timeline(
     date_to: str | None = Query(None),
 ) -> Any:
     """Get chronological decision timeline."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = DecisionService(db)
     from datetime import date
 

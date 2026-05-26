@@ -44,7 +44,7 @@ async def conflict_dashboard(
     organization_id: OrgID = None,
 ) -> Any:
     """Get conflict dashboard statistics."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConflictService(db)
     return await service.dashboard(organization_id)
 
@@ -60,7 +60,7 @@ async def list_conflicts(
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
     """List conflicts with optional filters."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConflictService(db)
     return await service.list(
         organization_id,
@@ -79,7 +79,7 @@ async def get_conflict(
     organization_id: OrgID = None,
 ) -> Any:
     """Get a conflict with its evidence."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConflictService(db)
     return await service.get(conflict_id)
 
@@ -93,7 +93,7 @@ async def update_conflict(
     organization_id: OrgID = None,
 ) -> Any:
     """Update a conflict's status or metadata."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConflictService(db)
     return await service.update(conflict_id, data)
 
@@ -108,7 +108,7 @@ async def resolve_conflict(
     organization_id: OrgID = None,
 ) -> Any:
     """Resolve a conflict with type and optional note."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConflictService(db)
     return await service.resolve(
         conflict_id,

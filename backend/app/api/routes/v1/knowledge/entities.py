@@ -64,7 +64,7 @@ async def list_entities(
     limit: int = Query(50, ge=1, le=100),
 ) -> Any:
     """Search and list entities."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entities, total = await repo.search_entities(
         db,
         organization_id,
@@ -85,7 +85,7 @@ async def get_entity(
     depth: int = Query(2, ge=0, le=5),
 ) -> Any:
     """Get an entity with its relationships and neighbors."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entity = await repo.get_current_entity_by_id(db, entity_id)
     if not entity:
         raise NotFoundError(f"Entity {entity_id} not found")
@@ -122,7 +122,7 @@ async def get_entity_graph(
     relationship_types: str | None = Query(None, description="Comma-separated relationship types"),
 ) -> Any:
     """Get subgraph for visualization (D3/ReactFlow format)."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entity = await repo.get_current_entity_by_id(db, entity_id)
     if not entity:
         raise NotFoundError(f"Entity {entity_id} not found")
@@ -148,7 +148,7 @@ async def get_entity_versions(
     organization_id: OrgID = None,
 ) -> Any:
     """Get all versions of an entity (timeline)."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entity = await repo.get_current_entity_by_id(db, entity_id)
     if not entity:
         raise NotFoundError(f"Entity {entity_id} not found")
@@ -167,7 +167,7 @@ async def get_entity_aliases(
     organization_id: OrgID = None,
 ) -> Any:
     """Get all aliases for an entity."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entity = await repo.get_current_entity_by_id(db, entity_id)
     if not entity:
         raise NotFoundError(f"Entity {entity_id} not found")
@@ -185,7 +185,7 @@ async def create_entity(
     organization_id: OrgID = None,
 ) -> Any:
     """Create a new entity."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     import re
 
     normalized = re.sub(r"\s+", " ", body.name.lower().strip())
@@ -212,7 +212,7 @@ async def update_entity(
     organization_id: OrgID = None,
 ) -> Any:
     """Update an entity."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entity = await repo.get_current_entity_by_id(db, entity_id)
     if not entity:
         raise NotFoundError(f"Entity {entity_id} not found")
@@ -238,7 +238,7 @@ async def delete_entity(
     organization_id: OrgID = None,
 ) -> None:
     """Delete an entity."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entity = await repo.get_current_entity_by_id(db, entity_id)
     if not entity:
         raise NotFoundError(f"Entity {entity_id} not found")
@@ -265,7 +265,7 @@ async def get_entity_relationships(
     limit: int = Query(50, ge=1, le=100),
 ) -> Any:
     """Get all relationships for a specific entity."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entity = await repo.get_current_entity_by_id(db, entity_id)
     if not entity:
         raise NotFoundError(f"Entity {entity_id} not found")
@@ -293,7 +293,7 @@ async def list_relationships(
     limit: int = Query(50, ge=1, le=100),
 ) -> Any:
     """List relationships for this organization."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     return await repo.list_relationships(
         db,
         relationship_type=relationship_type,
@@ -311,7 +311,7 @@ async def get_relationship(
     organization_id: OrgID = None,
 ) -> Any:
     """Get a relationship by ID."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     rel = await repo.get_relationship_by_id(db, relationship_id)
     if not rel:
         raise NotFoundError(f"Relationship {relationship_id} not found")
@@ -328,7 +328,7 @@ async def create_relationship(
     organization_id: OrgID = None,
 ) -> Any:
     """Create a new relationship."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     # Verify source and target entities exist
     source = await repo.get_current_entity_by_id(db, body.source_entity_id)
     if not source or source.organization_id != organization_id:
@@ -359,7 +359,7 @@ async def delete_relationship(
     organization_id: OrgID = None,
 ) -> None:
     """Delete a relationship."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     rel = await repo.get_relationship_by_id(db, relationship_id)
     if not rel:
         raise NotFoundError(f"Relationship {relationship_id} not found")
@@ -382,7 +382,7 @@ async def create_alias(
     organization_id: OrgID = None,
 ) -> Any:
     """Create an alias for an entity."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entity = await repo.get_current_entity_by_id(db, entity_id)
     if not entity:
         raise NotFoundError(f"Entity {entity_id} not found")
@@ -412,7 +412,7 @@ async def delete_alias(
     organization_id: OrgID = None,
 ) -> None:
     """Delete an alias."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     alias = await repo.get_alias_by_id(db, alias_id)
     if not alias:
         raise NotFoundError(f"Alias {alias_id} not found")
@@ -432,7 +432,7 @@ async def resolve_entities(
     organization_id: OrgID = None,
 ) -> Any:
     """Check if two entities refer to the same real-world entity."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entity_a = await repo.get_current_entity_by_id(db, body.entity_a_id)
     entity_b = await repo.get_current_entity_by_id(db, body.entity_b_id)
     if not entity_a or not entity_b:
@@ -465,7 +465,7 @@ async def merge_entities(
     organization_id: OrgID = None,
 ) -> Any:
     """Merge alias entities into canonical entity."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     canonical = await repo.get_current_entity_by_id(db, body.canonical_id)
     if not canonical:
         raise NotFoundError(f"Canonical entity {body.canonical_id} not found")
@@ -529,7 +529,7 @@ async def query_graph(
     organization_id: OrgID = None,
 ) -> Any:
     """Query the knowledge graph using natural language."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
 
     # Simple keyword-based graph query for now
     entities, _ = await repo.search_entities(db, organization_id, query=body.query, limit=20)
@@ -579,7 +579,7 @@ async def search_entities(
     limit: int = Query(20, ge=1, le=100),
 ) -> Any:
     """Search entities by name or type."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     entities, total = await repo.search_entities(
         db,
         organization_id,

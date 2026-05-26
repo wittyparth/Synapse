@@ -127,41 +127,7 @@ export default function ConnectorsPage() {
         })
         .then(() => {
           setOauthMessage("Connected successfully!");
-          // Reload connector list
           apiClient.get<ConnectorRead[]>("/v1/connectors").then(setConnectors);
-          // Clean URL params
-          window.history.replaceState({}, "", window.location.pathname);
-        })
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : "Authorization failed";
-          setOauthError(msg);
-          window.history.replaceState({}, "", window.location.pathname);
-        });
-    }
-  }, []);
-
-  // Handle OAuth callback: Notion redirects back here with ?code=xxx
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get("code");
-    const connectorId = sessionStorage.getItem("pending_connector_id");
-
-    if (code && connectorId) {
-      sessionStorage.removeItem("pending_connector_id");
-      setOauthMessage("Completing authorization...");
-
-      const redirectUri = `${window.location.origin}/synapse/connectors`;
-
-      apiClient
-        .post(`/v1/connectors/${connectorId}/auth/callback`, {
-          code,
-          redirect_uri: redirectUri,
-        })
-        .then(() => {
-          setOauthMessage("Connected successfully!");
-          // Reload connector list
-          apiClient.get<ConnectorRead[]>("/v1/connectors").then(setConnectors);
-          // Clean URL params
           window.history.replaceState({}, "", window.location.pathname);
         })
         .catch((err: unknown) => {

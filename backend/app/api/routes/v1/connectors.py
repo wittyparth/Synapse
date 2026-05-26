@@ -48,7 +48,7 @@ async def create_connector(
     organization_id: OrgID = None,
 ) -> Any:
     """Initialize a new connector."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     connector = await service.initialize_connector(
         organization_id=organization_id,
@@ -78,7 +78,7 @@ async def list_connectors(
     organization_id: OrgID = None,
 ) -> Any:
     """List all connectors for an organization."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     connectors = await service.list_connectors(organization_id=organization_id)
     return [
@@ -107,7 +107,7 @@ async def get_connector(
     organization_id: OrgID = None,
 ) -> Any:
     """Get a connector by ID."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     connector = await service.get_connector(connector_id, organization_id)
     return ConnectorRead(
@@ -134,6 +134,7 @@ async def update_connector(
     organization_id: OrgID = None,
 ) -> Any:
     """Update a connector's configuration or display name."""
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     connector = await service.update_config(connector_id, organization_id, data)
     return ConnectorRead(
@@ -159,7 +160,7 @@ async def delete_connector(
     organization_id: OrgID = None,
 ) -> None:
     """Delete a connector and its associated sync runs."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     await service.delete_connector(connector_id, organization_id)
 
@@ -173,7 +174,7 @@ async def get_auth_url(
     organization_id: OrgID = None,
 ) -> Any:
     """Generate an OAuth authorization URL for the connector."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     connector = await service.get_connector(connector_id, organization_id)
     instance = await service._get_connector_instance(connector)
@@ -192,7 +193,7 @@ async def auth_callback(
     organization_id: OrgID = None,
 ) -> Any:
     """Handle OAuth callback and save tokens."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     connector = await service.get_connector(connector_id, organization_id)
     instance = await service._get_connector_instance(connector)
@@ -239,7 +240,7 @@ async def trigger_sync(
     organization_id: OrgID = None,
 ) -> Any:
     """Trigger a sync run for the connector and dispatch to Celery."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     mode = sync_mode.value if sync_mode else "incremental"
     run = await service.start_sync(
@@ -283,7 +284,7 @@ async def list_sync_runs(
     limit: int = Query(50, ge=1, le=100),
 ) -> Any:
     """List sync runs for a connector."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     # Verify the connector exists and belongs to the organization
     _connector = await service.get_connector(connector_id, organization_id)
@@ -321,7 +322,7 @@ async def disconnect_connector(
     organization_id: OrgID = None,
 ) -> Any:
     """Disconnect a connector and clear stored credentials."""
-    _validate_org_access(db, user, organization_id)
+    await _validate_org_access(db, user, organization_id)
     service = ConnectorService(db)
     await service.disconnect(connector_id, organization_id)
     connector = await service.get_connector(connector_id, organization_id)
