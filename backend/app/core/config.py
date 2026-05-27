@@ -438,6 +438,30 @@ class Settings(BaseSettings):
     # Enable per-document step progress tracking
     KG_BUILDER_PROGRESS_TRACKING: bool = True
 
+    # === Knowledge Graph Querier ===
+    # Enable Redis caching for querier results
+    KG_QUERIER_ENABLE_CACHE: bool = True
+    # Cache TTL for subgraph queries (seconds)
+    KG_QUERIER_CACHE_TTL_SUBGRAPH: int = 300
+    # Cache TTL for entity detail (seconds)
+    KG_QUERIER_CACHE_TTL_ENTITY: int = 600
+    # Max entities to process in a natural language query
+    KG_QUERIER_NL_MAX_ENTITIES: int = 5
+    # Default traversal depth for neighbor queries
+    KG_QUERIER_DEFAULT_DEPTH: int = 2
+    # Maximum traversal depth (safety limit)
+    KG_QUERIER_MAX_DEPTH: int = 10
+    # Default pagination limit for neighbor/subgraph results
+    KG_QUERIER_DEFAULT_LIMIT: int = 50
+    # Maximum pagination limit (safety cap)
+    KG_QUERIER_MAX_LIMIT: int = 500
+    # Default limit for path-finding max depth
+    KG_QUERIER_PATH_MAX_DEPTH: int = 5
+    # Enable Prometheus metrics for querier
+    KG_QUERIER_ENABLE_METRICS: bool = True
+    # Decision graph max CTE recursion depth
+    KG_QUERIER_DECISION_MAX_DEPTH: int = 4
+
     # Document Parser
 
     # Google Drive (optional, for document ingestion via service account)

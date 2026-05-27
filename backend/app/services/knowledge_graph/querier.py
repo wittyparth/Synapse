@@ -8,13 +8,16 @@ See: docs/features/02-knowledge-graph.md Part 4
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import NotFoundError
 from app.db.models.entity import GraphEntity
 from app.db.models.relationship import GraphRelationship
@@ -50,8 +53,17 @@ class GraphQuerier:
         org_id: UUID,
         *,
         depth: int = 2,
+        limit: int = 0,
+        offset: int = 0,
     ) -> dict[str, Any]:
         """Get an entity with its relationship graph neighborhood.
+
+        Args:
+            entity_id: Entity to fetch.
+            org_id: Organization scope.
+            depth: Max traversal depth.
+            limit: Max neighbors to return (0 = use default from settings).
+            offset: Number of neighbors to skip (for pagination).
 
         Returns:
             ``{"entity": {...}, "relationships": [...], "neighbors": [...]}``
@@ -64,6 +76,10 @@ class GraphQuerier:
                 message="Entity not found",
                 details={"entity_id": str(entity_id)},
             )
+
+        max_limit = settings.KG_QUERIER_MAX_LIMIT
+        actual_limit = limit if limit > 0 else settings.KG_QUERIER_DEFAULT_LIMIT
+        actual_limit = min(actual_limit, max_limit)
 
         # Traverse the graph
         traversal_rows = await entity_repo.get_entity_neighbors(
@@ -91,6 +107,12 @@ class GraphQuerier:
                 }
             )
 
+        # Apply pagination
+        if offset > 0:
+            neighbors = neighbors[offset:]
+        if actual_limit > 0:
+            neighbors = neighbors[:actual_limit]
+
         # Get full relationship objects for the entity
         relationships = await entity_repo.get_relationships_for_entity(self.db, entity_id)
 
@@ -98,6 +120,7 @@ class GraphQuerier:
             "entity": _entity_to_dict(entity),
             "relationships": [_relationship_to_dict(r) for r in relationships],
             "neighbors": neighbors,
+            "total_neighbors": len(seen_neighbors),
         }
 
     async def find_by_name(
@@ -291,77 +314,74 @@ class GraphQuerier:
         self,
         topic: str,
         org_id: UUID,
+        *,
+        max_depth: int | None = None,
     ) -> dict[str, Any]:
         """Find decision-related entities and relationships for a given topic.
 
-        Uses a recursive CTE that starts from entities whose name matches
-        *topic* (ILIKE) and traverses relationships to find connected
-        decision-type entities.
+        Uses a recursive CTE with the type filter pushed INTO the recursive
+        step so only decision-type entities are traversed, avoiding expensive
+        full-graph scans.
+
+        Args:
+            topic: Name pattern to match (ILIKE).
+            org_id: Organization scope.
+            max_depth: Max CTE recursion depth (default from settings).
 
         Returns:
             ``{"entities": [...], "relationships": [...]}`` with all
             decision-related entities and their connecting relationships
             in the topic's graph neighborhood.
         """
+        depth = max_depth or settings.KG_QUERIER_DECISION_MAX_DEPTH
         query = text("""
-            WITH RECURSIVE topic_graph AS (
-                -- Seed: find entities matching the topic
+            WITH RECURSIVE decision_graph AS (
+                -- Anchor: entities matching topic that ARE decisions
                 SELECT
-                    ge.id,
-                    ge.name,
-                    ge.entity_type,
-                    ge.description,
-                    ge.properties,
-                    ge.normalized_name,
-                    ge.extraction_confidence,
+                    ge.id, ge.name, ge.entity_type,
+                    ge.description, ge.properties,
+                    ge.normalized_name, ge.extraction_confidence,
                     1 AS depth
                 FROM graph_entities ge
                 WHERE ge.organization_id = :org_id
-                  AND ge.name ILIKE :pattern
                   AND ge.is_current = TRUE
+                  AND ge.entity_type = 'decision'
+                  AND ge.name ILIKE :pattern
 
                 UNION
 
-                -- Recursive: follow relationships in both directions
+                -- Recursive: follow relationships, type-filtered at join time
                 SELECT
-                    te.id,
-                    te.name,
-                    te.entity_type,
-                    te.description,
-                    te.properties,
-                    te.normalized_name,
-                    te.extraction_confidence,
-                    tg.depth + 1
-                FROM topic_graph tg
+                    te.id, te.name, te.entity_type,
+                    te.description, te.properties,
+                    te.normalized_name, te.extraction_confidence,
+                    dg.depth + 1
+                FROM decision_graph dg
                 JOIN graph_relationships r
-                    ON r.source_entity_id = tg.id OR r.target_entity_id = tg.id
+                    ON (r.source_entity_id = dg.id OR r.target_entity_id = dg.id)
+                   AND r.is_current = TRUE
                 JOIN graph_entities te
                     ON te.id = CASE
-                        WHEN r.source_entity_id = tg.id THEN r.target_entity_id
+                        WHEN r.source_entity_id = dg.id THEN r.target_entity_id
                         ELSE r.source_entity_id
                     END
-                WHERE tg.depth < 3
-                  AND te.id != tg.id
-                  AND te.is_current = TRUE
-                  AND r.is_current = TRUE
+                   AND te.is_current = TRUE
+                   AND te.organization_id = :org_id
+                   AND te.entity_type = 'decision'
+                WHERE dg.depth < :max_depth
+                  AND te.id != dg.id
             )
             SELECT DISTINCT
-                tg.id,
-                tg.name,
-                tg.entity_type,
-                tg.description,
-                tg.properties,
-                tg.normalized_name,
-                tg.extraction_confidence,
-                tg.depth
-            FROM topic_graph tg
-            WHERE tg.entity_type = 'decision'
-            ORDER BY tg.depth, tg.name
+                id, name, entity_type,
+                description, properties,
+                normalized_name, extraction_confidence, depth
+            FROM decision_graph
+            ORDER BY depth, name
         """)
 
         result = await self.db.execute(
             query,
-            {"org_id": org_id, "pattern": f"%{topic}%"},
+            {"org_id": org_id, "pattern": f"%{topic}%", "max_depth": depth},
         )
         rows = result.fetchall()
 
@@ -383,8 +403,7 @@ class GraphQuerier:
                 }
             )
 
-        # Collect relationships that connect decision entities to each other
-        # or to the topic-matched entities
+        # Collect relationships that connect decision entities
         relationships: list[dict[str, Any]] = []
         seen_rel_ids: set[UUID] = set()
         for did in decision_ids:
@@ -439,55 +458,95 @@ class GraphQuerier:
         self,
         query: str,
         org_id: UUID,
+        *,
+        depth: int = 2,
+        max_entities: int | None = None,
     ) -> dict[str, Any]:
-        """Extract entity mentions from query, get 1-2 hop neighbors, and return subgraph data."""
-        from sqlalchemy import select
+        """Extract entity mentions from query via DB ILIKE and return merged subgraph.
+
+        Unlike the previous implementation that loaded ALL entities into memory,
+        this version uses a DB ILIKE query with ``or_`` conditions for each
+        word in the query, making it efficient for orgs with 10k+ entities.
+
+        Args:
+            query: Natural language query string.
+            org_id: Organization scope.
+            depth: Max traversal depth for each matched entity's subgraph.
+            max_entities: Max entities to process (default from settings).
+
+        Returns:
+            ``{"nodes": [...], "edges": [...], "query_entities": [str, ...]}``
+        """
+        from sqlalchemy import or_, select
         from app.db.models.entity import GraphEntity
 
-        # 1. Fetch all current entities for name matching
-        stmt = select(GraphEntity).where(
-            GraphEntity.organization_id == org_id,
-            GraphEntity.is_current == True
+        # 1. Extract candidate words from query (skip short words)
+        words = {w.lower() for w in query.split() if len(w) > 2}
+        if not words:
+            return {"nodes": [], "edges": [], "query_entities": []}
+
+        max_ents = max_entities or settings.KG_QUERIER_NL_MAX_ENTITIES  # type: ignore[assignment]
+
+        # 2. Find matching entities via DB ILIKE (NOT loading all entities)
+        name_conditions = [GraphEntity.name.ilike(f"%{w}%") for w in words]
+        stmt = (
+            select(GraphEntity)
+            .where(
+                GraphEntity.organization_id == org_id,
+                GraphEntity.is_current == True,
+                or_(*name_conditions),
+            )
+            .limit(max_ents)
         )
         res = await self.db.execute(stmt)
-        all_entities = res.scalars().all()
+        matched_entities = res.scalars().all()
 
-        # 2. Extract entity mentions by case-insensitive name matching
-        query_lower = query.lower()
-        mentioned_entities = []
-        for ent in all_entities:
-            if ent.name.lower() in query_lower:
-                mentioned_entities.append(ent)
+        if not matched_entities:
+            return {"nodes": [], "edges": [], "query_entities": []}
 
-        nodes_map = {}
-        edges_map = {}
-        query_entities_names = []
+        # 3. Get subgraph for each matched entity in parallel
+        subgraphs = await asyncio.gather(
+            *[
+                self.get_entity_subgraph(ent.id, org_id, depth=depth)
+                for ent in matched_entities
+            ],
+            return_exceptions=True,
+        )
 
-        # 3. Traverse 1-2 hops for each mentioned entity using get_entity_subgraph
-        for ent in mentioned_entities:
-            query_entities_names.append(ent.name)
-            try:
-                sub_nodes, sub_edges = await entity_repo.get_entity_subgraph(
-                    self.db,
-                    ent.id,
-                    org_id,
-                    max_depth=2,
-                )
-                for node in sub_nodes:
-                    nodes_map[node["id"]] = node
-                for edge in sub_edges:
-                    edges_map[edge["id"]] = edge
-            except Exception as e:
+        # 4. Merge subgraphs, collecting names + handling exceptions
+        query_entities_names: list[str] = []
+        valid_subgraphs: list[dict[str, Any]] = []
+        for ent, sg in zip(matched_entities, subgraphs):
+            if isinstance(sg, BaseException):
                 logger.warning(
                     "Failed to get subgraph for entity %s during NL query: %s",
-                    ent.name,
-                    e
+                    ent.name, sg,
                 )
+                continue
+            query_entities_names.append(ent.name)
+            valid_subgraphs.append(sg)  # type: ignore[arg-type]
 
+        merged = self._merge_subgraphs(valid_subgraphs)
+        merged["query_entities"] = query_entities_names
+        return merged
+
+    def _merge_subgraphs(
+        self,
+        subgraphs: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Merge multiple subgraph dicts into one, deduplicating nodes and edges."""
+        nodes_map: dict[str, Any] = {}
+        edges_map: dict[str, Any] = {}
+        for sg in subgraphs:
+            for node in sg.get("nodes", []):
+                node_id = node.get("id") or node.get("name", "")
+                nodes_map[node_id] = node
+            for edge in sg.get("edges", []):
+                edge_key = f"{edge.get('source', '')}->{edge.get('target', '')}"
+                edges_map[edge_key] = edge
         return {
             "nodes": list(nodes_map.values()),
             "edges": list(edges_map.values()),
-            "query_entities": query_entities_names,
         }
 
     async def get_entities_active_at(
