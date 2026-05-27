@@ -462,6 +462,68 @@ class Settings(BaseSettings):
     # Decision graph max CTE recursion depth
     KG_QUERIER_DECISION_MAX_DEPTH: int = 4
 
+    # === SMTP (Email Alerts) ===
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = "alerts@synapse.ai"
+    SMTP_STARTTLS: bool = True
+
+    # === Knowledge Graph Conflict Detection ===
+    # Model override for conflict detection LLM (empty = use AI_MODEL)
+    KG_CONFLICT_MODEL: str = ""
+    # Provider override for conflict detection LLM (empty = use LLM_PROVIDER)
+    KG_CONFLICT_PROVIDER: str = ""
+    # Reranker model override for conflict detection (empty = use KG_RERANKER_MODEL)
+    KG_CONFLICT_RERANKER_MODEL: str = ""
+    # Max document content characters to process (truncation limit)
+    KG_CONFLICT_CONTENT_MAX_CHARS: int = 8000
+    # Max similar claims to retrieve per extracted claim (Qdrant search limit)
+    KG_CONFLICT_SIMILAR_CLAIMS_LIMIT: int = 5
+    # Qdrant similarity score threshold for claim matching (0-1)
+    KG_CONFLICT_SIMILARITY_THRESHOLD: float = 0.75
+    # Max claims to extract per document (safety cap)
+    KG_CONFLICT_MAX_CLAIMS: int = 50
+    # Human-in-the-loop master switch for high/critical conflict approval
+    KG_CONFLICT_HITL_ENABLED: bool = True
+    # Base URL for HITL resume endpoint (e.g. "https://app.synapse.ai")
+    KG_CONFLICT_HITL_RESUME_URL: str = ""
+    # Enable Slack alert channel for high/critical conflicts
+    KG_CONFLICT_ENABLE_SLACK: bool = True
+    # Enable email alert channel for critical conflicts
+    KG_CONFLICT_ENABLE_EMAIL: bool = True
+    # Enable outbound webhook dispatch for all conflicts
+    KG_CONFLICT_ENABLE_WEBHOOK: bool = True
+    # Enable in-app notification for all conflicts
+    KG_CONFLICT_ENABLE_IN_APP: bool = True
+    # Minimum severity to trigger alerts (low/medium/high/critical)
+    KG_CONFLICT_ALERT_MIN_SEVERITY: str = "high"
+    # HTTP timeout (seconds) for Slack webhook delivery
+    KG_CONFLICT_SLACK_TIMEOUT: int = 10
+    # Max consecutive Slack failures before circuit opens (0 = disabled)
+    KG_CONFLICT_SLACK_MAX_FAILURES: int = 3
+    # Seconds before Slack circuit breaker transitions to half-open
+    KG_CONFLICT_SLACK_RESET_TIMEOUT: int = 600
+    # Max LangGraph iterations for conflict detection (runaway guard)
+    KG_CONFLICT_MAX_ITERATIONS: int = 25
+    # Max seconds per conflict detection graph execution
+    KG_CONFLICT_GRAPH_TIMEOUT: float = 120.0
+    # Consecutive detection failures before circuit opens (0 = disabled)
+    KG_CONFLICT_CIRCUIT_BREAKER_THRESHOLD: int = 5
+    # Seconds before detection circuit breaker transitions to half-open
+    KG_CONFLICT_CIRCUIT_BREAKER_RESET_TIMEOUT: int = 300
+    # Enable Prometheus metrics for conflict detection
+    KG_CONFLICT_ENABLE_METRICS: bool = True
+    # Enable result cache for claim extraction
+    KG_CONFLICT_ENABLE_CACHE: bool = True
+    # Cache TTL (seconds) for conflict detection results
+    KG_CONFLICT_CACHE_TTL: int = 3600
+    # Max retry attempts for LLM calls in conflict detection
+    KG_CONFLICT_RETRY_MAX_ATTEMPTS: int = 3
+    # Exponential backoff factor for LLM retries
+    KG_CONFLICT_RETRY_BACKOFF_FACTOR: float = 2.0
+
     # Document Parser
 
     # Google Drive (optional, for document ingestion via service account)
