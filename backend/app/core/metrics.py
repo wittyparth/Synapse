@@ -169,6 +169,34 @@ agent_timeout_total = Counter(
     labelnames=["agent_type"],
 )
 
+# === KG Querier Metrics ===
+
+kg_querier_queries_total = Counter(
+    "synapse_kg_querier_queries_total",
+    "Total graph queries by query type and status",
+    labelnames=["query_type", "status"],  # subgraph, path, nl_query, decision_graph, entity_detail, active_at, find_by_name
+)
+
+kg_querier_duration_seconds = Histogram(
+    "synapse_kg_querier_duration_seconds",
+    "Graph query duration in seconds by query type",
+    labelnames=["query_type"],
+    buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, float("inf")),
+)
+
+kg_querier_cache_hit_total = Counter(
+    "synapse_kg_querier_cache_hit_total",
+    "Total querier cache hits by cache type",
+    labelnames=["cache_type"],  # subgraph, entity
+)
+
+kg_querier_cache_miss_total = Counter(
+    "synapse_kg_querier_cache_miss_total",
+    "Total querier cache misses by cache type",
+    labelnames=["cache_type"],
+)
+
+
 # === KG Extraction Metrics (Phase 4) ===
 kg_extraction_tokens_total = Counter(
     "synapse_kg_extraction_tokens_total",
@@ -321,4 +349,8 @@ def register_custom_metrics() -> None:
         kg_builder_entities_stored_total,
         kg_builder_skipped_unchanged_total,
         kg_builder_duration_seconds,
+        kg_querier_queries_total,
+        kg_querier_duration_seconds,
+        kg_querier_cache_hit_total,
+        kg_querier_cache_miss_total,
     )
