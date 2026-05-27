@@ -140,6 +140,13 @@ circuit_breaker_open_total = Gauge(
     "Number of currently open circuit breakers",
 )
 
+# Agent timeout counter
+agent_timeout_total = Counter(
+    "synapse_agent_timeout_total",
+    "Total agent executions that timed out by agent type",
+    labelnames=["agent_type"],
+)
+
 
 def register_custom_metrics() -> None:
     """Ensure all custom metrics are registered at startup.

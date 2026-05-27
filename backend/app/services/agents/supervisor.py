@@ -107,7 +107,7 @@ class SupervisorAgent:
         "onboarding": "synapse-onboarding-agent",
     }
 
-    CONFIDENCE_THRESHOLD = 0.6
+    CONFIDENCE_THRESHOLD = 0.6  # Default, overridden by settings.AI_CONFIDENCE_THRESHOLD if set
 
     def __init__(
         self,
@@ -116,6 +116,16 @@ class SupervisorAgent:
     ) -> None:
         self.llm = llm
         self.analytics_repo = analytics_repo
+        self.confidence_threshold = self._resolve_confidence_threshold()
+
+    @staticmethod
+    def _resolve_confidence_threshold() -> float:
+        """Return the configured confidence threshold, defaulting to 0.6."""
+        try:
+            from app.core.config import settings
+            return settings.AI_CONFIDENCE_THRESHOLD
+        except Exception:
+            return 0.6
 
     async def route(self, query: str) -> RoutingDecision:
         """Classify query intent and return a structured routing decision.
@@ -152,12 +162,12 @@ class SupervisorAgent:
                 )
 
             # Apply confidence threshold fallback
-            if decision.confidence < self.CONFIDENCE_THRESHOLD:
+            if decision.confidence < self.confidence_threshold:
                 logger.info(
                     "Low confidence routing (%.2f < %.2f) for '%s...', "
                     "overriding %r → 'query'",
                     decision.confidence,
-                    self.CONFIDENCE_THRESHOLD,
+                    self.confidence_threshold,
                     query[:40],
                     decision.category,
                 )
@@ -392,12 +402,31 @@ class SupervisorAgent:
         user_id: UUID | None = None,
         db: Any = None,
     ) -> AsyncGenerator[str, None]:
-        """Route query to sub-agent and stream back results token-by-token or in chunks."""
+        """Route query to sub-agent and stream back results token-by-token or in chunks.
+
+        Yields:
+            JSON-serializable dict events:
+            - {"type": "route", ...} — routing decision metadata
+            - {"type": "token", "data": ...} — streaming text tokens
+            - {"type": "error", "message": ...} — error messages
+            - {"type": "result", "data": ...} — single-shot result for non-streaming agents
+        """
         decision = await self.route(query)
-        
-        # Only factual query agent natively streams token-by-token using synthesiser
-        if decision.category == "query" and db is not None:
-            try:
+
+        # Always yield the routing decision first so the frontend can show it
+        yield {
+            "type": "route",
+            "category": decision.category,
+            "confidence": decision.confidence,
+            "reasoning": decision.reasoning,
+        }
+
+        if db is None:
+            yield {"type": "result", "data": "No database session available for this query."}
+            return
+
+        try:
+            if decision.category == "query":
                 from app.services.query_reasoning import AnswerSynthesizer, HybridSearchService
                 from app.rag.retrieval import RetrievalService
                 from app.rag.embeddings import EmbeddingService
@@ -412,10 +441,14 @@ class SupervisorAgent:
                     api_key=settings.QDRANT_API_KEY or None,
                 )
                 retrieval = RetrievalService(qdrant_client=qdrant_client, embedder=embedder)
-                hybrid_search = HybridSearchService(retrieval_service=retrieval, embedder=embedder)
+                hybrid_search = HybridSearchService(
+                    retrieval_service=retrieval, embedder=embedder
+                )
 
                 documents = await hybrid_search.search(query, organization_id)
-                entities, _ = await entity_repo.search_entities(db, organization_id, query=query, limit=5)
+                entities, _ = await entity_repo.search_entities(
+                    db, organization_id, query=query, limit=5
+                )
                 graph_entities = [
                     {
                         "id": str(e.id),
@@ -427,16 +460,166 @@ class SupervisorAgent:
                 ]
 
                 synthesizer = AnswerSynthesizer(self.llm)
-                async for event in synthesizer.synthesize_stream(query, documents, graph_entities):
+                async for event in synthesizer.synthesize_stream(
+                    query, documents, graph_entities
+                ):
                     if event["type"] == "token":
-                        yield event["data"]
-            except Exception as exc:
-                logger.exception("Supervisor failed streaming RAG query response: %s", exc)
-                yield f"Error streaming query response: {exc}"
-        else:
-            # Fall back to returning regular response in a single chunk
-            res = await self.dispatch(query, organization_id, user_id, db)
-            yield res.get("response", "")
+                        yield {"type": "token", "data": event["data"]}
+
+            elif decision.category == "onboarding":
+                from app.db.models.analytics import OnboardingPath as DBOnboardingPath
+                from app.services.agents.onboarding import OnboardingAgent
+                from sqlalchemy import select
+
+                agent = OnboardingAgent(llm=self.llm, db_session=db)
+                if any(
+                    k in query.lower()
+                    for k in ("generate", "path", "onboard", "orientation")
+                ):
+                    role = (
+                        "Product Manager"
+                        if "product" in query.lower()
+                        else "Product Designer" if "designer" in query.lower()
+                        else "Software Engineer"
+                    )
+                    path = await agent.generate_path(role=role, org_id=organization_id)
+                    db_path = DBOnboardingPath(
+                        organization_id=organization_id,
+                        created_for_user_id=user_id,
+                        role=role,
+                        steps=[s.model_dump() for s in path.steps],
+                    )
+                    db.add(db_path)
+                    await db.flush()
+
+                    resp = f"I have generated a new Onboarding Path for **{role}**.\n\n"
+                    resp += f"**Domains:** {', '.join(path.knowledge_domains)}\n"
+                    for step in path.steps:
+                        resp += f"- Step {step.order}: {step.title} ({step.estimated_minutes}m) — {step.query}\n"
+                    yield {"type": "token", "data": resp}
+                else:
+                    stmt = (
+                        select(DBOnboardingPath)
+                        .where(DBOnboardingPath.organization_id == organization_id)
+                        .order_by(DBOnboardingPath.created_at.desc())
+                        .limit(1)
+                    )
+                    res = await db.execute(stmt)
+                    db_path = res.scalar_one_or_none()
+                    if db_path:
+                        ans = await agent.ask(db_path.id, query, organization_id, db)
+                        ans_text = ans.get("answer", "I couldn't answer that.")
+                        yield {"type": "token", "data": ans_text}
+                    else:
+                        yield {
+                            "type": "token",
+                            "data": "I couldn't find an onboarding path. "
+                            "Ask me to 'generate onboarding path' to begin!",
+                        }
+
+            elif decision.category == "conflict":
+                from app.db.models.conflict import Conflict as DBConflict
+                from sqlalchemy import select
+
+                stmt = (
+                    select(DBConflict)
+                    .where(DBConflict.organization_id == organization_id)
+                    .order_by(DBConflict.created_at.desc())
+                    .limit(5)
+                )
+                res = await db.execute(stmt)
+                conflicts = res.scalars().all()
+                if conflicts:
+                    resp = "**Active Inconsistencies/Conflicts:**\n\n"
+                    for c in conflicts:
+                        resp += f"- **{c.title}** [Severity: {c.severity.upper()}]: {c.description}\n"
+                    yield {"type": "token", "data": resp}
+                else:
+                    yield {
+                        "type": "token",
+                        "data": "No conflicts detected in your organization.",
+                    }
+
+            elif decision.category == "decision":
+                from app.db.models.decision import Decision as DBDecision
+                from sqlalchemy import or_, select
+
+                if len(query) > 100:
+                    from app.services.agents.decision_extractor import (
+                        DecisionExtractorAgent,
+                    )
+
+                    import uuid
+
+                    extractor = DecisionExtractorAgent(llm=self.llm, db_session=db)
+                    extracted = await extractor.extract(
+                        query, uuid.uuid4(), organization_id
+                    )
+                    if extracted:
+                        resp = "**Extracted Decisions:**\n\n"
+                        for d in extracted:
+                            resp += f"- **{d['title']}** (Confidence: {d['extraction_confidence']:.2f}): {d['description']}\n"
+                        yield {"type": "token", "data": resp}
+                    else:
+                        yield {
+                            "type": "token",
+                            "data": "No decisions could be extracted from the text.",
+                        }
+                else:
+                    stmt = (
+                        select(DBDecision)
+                        .where(DBDecision.organization_id == organization_id)
+                        .where(
+                            or_(
+                                DBDecision.title.ilike(f"%{query.strip()}%"),
+                                DBDecision.description.ilike(f"%{query.strip()}%"),
+                            )
+                        )
+                        .limit(5)
+                    )
+                    res = await db.execute(stmt)
+                    decisions = res.scalars().all()
+                    if decisions:
+                        resp = "**Recent Decisions Captured:**\n\n"
+                        for d in decisions:
+                            resp += f"- **{d.title}** (Status: {d.status}): {d.description}\n"
+                        yield {"type": "token", "data": resp}
+                    else:
+                        yield {
+                            "type": "token",
+                            "data": "No matching decisions found.",
+                        }
+
+            elif decision.category == "consolidation":
+                from app.services.agents.consolidation import ConsolidationAgent
+                from app.services.knowledge_graph.builder import GraphBuilder
+                from app.repositories import entity_repo
+
+                builder = GraphBuilder(db=db, llm=self.llm)
+                agent = ConsolidationAgent(graph_builder=builder)
+                if any(k in query.lower() for k in ("run", "trigger", "consolidate")):
+                    res = await agent.run_consolidation(organization_id)
+                    yield {
+                        "type": "token",
+                        "data": f"Consolidation complete. Status: {res.get('status')}",
+                    }
+                else:
+                    _, total_ent = await entity_repo.search_entities(
+                        db, organization_id, query="", limit=1
+                    )
+                    yield {
+                        "type": "token",
+                        "data": f"Consolidation dashboard. Current Graph Size: {total_ent} entities. "
+                        "Say 'run consolidation' to trigger update.",
+                    }
+
+        except Exception as exc:
+            logger.exception(
+                "Supervisor failed streaming sub-agent %s: %s",
+                decision.category,
+                exc,
+            )
+            yield {"type": "error", "message": f"Error: {exc}"}
 
     # ------------------------------------------------------------------
     # Private helpers

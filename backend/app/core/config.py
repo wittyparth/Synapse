@@ -212,6 +212,12 @@ class Settings(BaseSettings):
     AI_MODEL: str = "gpt-4.1-mini"  # Provider-specific — see AI_AVAILABLE_MODELS
     AI_TEMPERATURE: float = 0.7
     AI_FRAMEWORK: str = "langgraph"
+    AI_MAX_ITERATIONS: int = 25  # Max ReAct loop iterations (prevents runaway)
+    AI_GRAPH_TIMEOUT: float = 120.0  # Max seconds per graph execution
+    AI_CHEAP_MODEL: str = "gpt-4o-mini"  # Cheap model for routing/intent classification
+    AI_CONFIDENCE_THRESHOLD: float = 0.6  # Minimum confidence for supervisor routing
+    AI_RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"  # Model for result reranking
+    HITL_ENABLED: bool = True  # Human-in-the-loop gates for destructive operations
 
     # Provider-specific API keys (only the one matching LLM_PROVIDER needs to be set)
     OPENAI_API_KEY: str = ""

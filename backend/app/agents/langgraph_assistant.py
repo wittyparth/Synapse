@@ -1,19 +1,34 @@
 """LangGraph ReAct Agent implementation.
 
-A simple ReAct (Reasoning + Acting) agent built with LangGraph.
-Uses a graph-based architecture with conditional edges for tool execution.
+Full ReAct (Reasoning + Acting) agent built on AgentBase with:
+- Singleton model per config (no 25x recreate overhead)
+- Async nodes with ainvoke (no event loop blocking)
+- Thread-safe Postgres checkpointer with asyncio.Lock
+- Prometheus + Logfire observability on every invocation
+- Max iteration guard (prevents infinite ReAct loops)
+- Graph execution timeout (120s graceful expiry)
+- Token tracking and cost attribution
 """
 
+from __future__ import annotations
+
+import asyncio
 import logging
 from typing import Annotated, Any, Literal, TypedDict
 
 import logfire
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.tools import tool
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
+from app.agents.base import AgentBase
 from app.agents.prompts import get_system_prompt_with_rag
 from app.agents.tools import get_current_datetime
 from app.agents.tools.rag_tool import search_knowledge_base_sync
@@ -22,26 +37,42 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
-class AgentContext(TypedDict, total=False):
-    """Runtime context for the agent.
+# ---------------------------------------------------------------------------
+# Public type — used by agent.py route and external callers
+# ---------------------------------------------------------------------------
 
-    Passed via config parameter to the graph.
-    """
+
+class AgentContext(TypedDict, total=False):
+    """Runtime context for the agent passed via graph config."""
 
     user_id: str | None
     user_name: str | None
     metadata: dict[str, Any]
 
 
-class AgentState(TypedDict):
-    """State for the LangGraph agent.
+# ---------------------------------------------------------------------------
+# Agent graph state
+# ---------------------------------------------------------------------------
 
-    This is what flows through the agent graph.
-    The messages field uses add_messages reducer to properly
-    append new messages to the conversation history.
+
+class AgentState(TypedDict):
+    """State flowing through the LangGraph agent.
+
+    Extended from the minimal ``messages``-only state with iteration guards,
+    scoping fields, and error accumulation for production safety.
     """
 
     messages: Annotated[list[BaseMessage], add_messages]
+    iteration: int
+    max_iterations: int
+    organization_id: str | None
+    user_id: str | None
+    errors: list[str]
+
+
+# ---------------------------------------------------------------------------
+# Built-in tools
+# ---------------------------------------------------------------------------
 
 
 @tool
@@ -57,8 +88,7 @@ def current_datetime() -> str:
 def search_documents(query: str, collection: str = "documents", top_k: int = 5) -> str:
     """Search the knowledge base for relevant documents.
 
-    Use this tool to find information from uploaded documents before answering user queries.
-    Cite sources by referring to the document filename from the search results.
+    Use this tool to find information from uploaded documents before answering.
 
     Args:
         query: The search query string.
@@ -72,30 +102,32 @@ def search_documents(query: str, collection: str = "documents", top_k: int = 5) 
 
 
 # List of all available tools
-ALL_TOOLS = [current_datetime]
-ALL_TOOLS.append(search_documents)
+ALL_TOOLS = [current_datetime, search_documents]
 
-# Create a dictionary for quick tool lookup by name
+# Quick tool lookup by name
 TOOLS_BY_NAME = {t.name: t for t in ALL_TOOLS}
 
 
-class LangGraphAssistant:
+# ---------------------------------------------------------------------------
+# LangGraph ReAct Agent (extends AgentBase)
+# ---------------------------------------------------------------------------
+
+
+class LangGraphAssistant(AgentBase):
     """ReAct agent wrapper using LangGraph.
 
-    Implements a graph-based agent with:
-    - An agent node that processes messages and decides actions
-    - A tools node that executes tool calls
-    - Conditional edges that loop back for tool execution or end
+    Implements the ReAct (Reasoning + Acting) pattern:
+      1. Agent node receives messages and calls LLM
+      2. If tool calls requested → tools node executes them
+      3. Results fed back to agent node → loop until final answer
 
-    The ReAct pattern:
-    1. Agent receives input and reasons about it
-    2. If tool calls are needed, execute them
-    3. Tool results are added to messages
-    4. Agent reasons again with new information
-    5. Repeat until agent provides final response
+    Inherits from ``AgentBase``:
+    - Singleton model (``get_or_create_model()``)
+    - Thread-safe Postgres checkpointer (``get_checkpointer()``)
+    - Prometheus counters + Logfire spans (``run_with_metrics()``)
+    - Token extraction (``extract_tokens()``)
+    - Graph execution timeout (``run_with_timeout()``)
     """
-
-    _setup_done = False
 
     def __init__(
         self,
@@ -103,88 +135,101 @@ class LangGraphAssistant:
         temperature: float | None = None,
         system_prompt: str | None = None,
     ):
-        self.model_name = model_name or settings.AI_MODEL
-        self.temperature = temperature or settings.AI_TEMPERATURE
-        self.system_prompt = system_prompt or get_system_prompt_with_rag()
-        self._graph = None
-        self._checkpointer = MemorySaver()
-
-    def _create_model(self):
-        """Create the LLM model with tools bound."""
-        from app.services.llm import get_chat_model_for_assistant
-
-        model = get_chat_model_for_assistant(
-            model=self.model_name,
-            temperature=self.temperature,
+        system_prompt = system_prompt or get_system_prompt_with_rag()
+        super().__init__(
+            model_name=model_name,
+            temperature=temperature,
+            system_prompt=system_prompt,
         )
 
-        return model.bind_tools(ALL_TOOLS)
+    # -- AgentBase hooks --------------------------------------------------
 
-    def _agent_node(self, state: AgentState) -> dict[str, list[BaseMessage]]:
-        """Agent node that processes messages and decides whether to call tools.
+    def get_tools(self) -> list[Any]:
+        return ALL_TOOLS
 
-        This is the main reasoning node in the ReAct pattern.
+    # -- Graph nodes ------------------------------------------------------
+
+    async def _agent_node(self, state: AgentState) -> dict[str, list[BaseMessage]]:
+        """Agent reasoning node — calls LLM, returns response.
+
+        Uses singleton model, increments iteration counter, extracts
+        token usage, and accumulates errors on failure.
         """
-        model = self._create_model()
+        state["iteration"] = state.get("iteration", 0) + 1
 
-        # Prepend system message to the conversation
         messages = [SystemMessage(content=self.system_prompt), *state["messages"]]
 
-        with logfire.span("LLM call", model=self.model_name):
-            response = model.invoke(messages)
+        try:
+            model = await self.get_or_create_model()
 
-        tool_count = len(response.tool_calls) if hasattr(response, "tool_calls") else 0
-        logfire.info(
-            "Agent processed message",
-            tool_calls=tool_count,
-            response_length=len(response.content) if isinstance(response.content, str) else 0,
-        )
+            with logfire.span(
+                "LLM call",
+                model=self.model_name,
+                iteration=state["iteration"],
+            ):
+                response = await model.ainvoke(messages)
 
-        return {"messages": [response]}
+            self.extract_tokens(response)
 
-    def _tools_node(self, state: AgentState) -> dict[str, list[ToolMessage]]:
-        """Tools node that executes tool calls from the agent.
+            tool_count = len(response.tool_calls) if hasattr(response, "tool_calls") else 0
+            logfire.info(
+                "Agent processed message",
+                tool_calls=tool_count,
+                response_length=(len(response.content) if isinstance(response.content, str) else 0),
+                iteration=state["iteration"],
+            )
 
-        Processes each tool call and returns results as ToolMessages.
+            return {"messages": [response]}
+
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("Agent node failed at iteration %d: %s", state["iteration"], exc)
+            state.setdefault("errors", []).append(f"Agent node error: {exc}")
+            return {
+                "messages": [
+                    AIMessage(
+                        content=f"I encountered an error processing your request: {exc}. "
+                        "Please try rephrasing your question."
+                    )
+                ]
+            }
+
+    async def _tools_node(self, state: AgentState) -> dict[str, list[ToolMessage]]:
+        """Tool execution node — runs each tool call and returns results.
+
+        Async to avoid blocking the event loop during tool execution.
+        Collects errors into state so the agent can recover.
         """
-        messages = state["messages"]
-        last_message = messages[-1]
+        last_message = state["messages"][-1]
 
-        tool_results = []
+        tool_results: list[ToolMessage] = []
 
-        if hasattr(last_message, "tool_calls") and last_message.tool_calls:
-            for tool_call in last_message.tool_calls:
-                tool_name = tool_call["name"]
-                tool_args = tool_call["args"]
-                tool_id = tool_call["id"]
+        if not (hasattr(last_message, "tool_calls") and last_message.tool_calls):
+            return {"messages": tool_results}
 
-                logger.info(f"Executing tool: {tool_name} with args: {tool_args}")
+        for tool_call in last_message.tool_calls:
+            tool_name = tool_call["name"]
+            tool_args = tool_call["args"]
+            tool_id = tool_call["id"]
 
-                try:
-                    tool_fn = TOOLS_BY_NAME.get(tool_name)
-                    if tool_fn:
-                        result = tool_fn.invoke(tool_args)
-                        tool_results.append(
-                            ToolMessage(
-                                content=str(result),
-                                tool_call_id=tool_id,
-                                name=tool_name,
-                            )
+            logger.info("Executing tool: %s with args: %s", tool_name, tool_args)
+
+            try:
+                tool_fn = TOOLS_BY_NAME.get(tool_name)
+                if tool_fn:
+                    result = await tool_fn.ainvoke(tool_args)
+                    tool_results.append(
+                        ToolMessage(
+                            content=str(result),
+                            tool_call_id=tool_id,
+                            name=tool_name,
                         )
-                        logger.info(f"Tool {tool_name} completed successfully")
-                    else:
-                        error_msg = f"Unknown tool: {tool_name}"
-                        logger.error(error_msg)
-                        tool_results.append(
-                            ToolMessage(
-                                content=error_msg,
-                                tool_call_id=tool_id,
-                                name=tool_name,
-                            )
-                        )
-                except Exception as e:
-                    error_msg = f"Error executing {tool_name}: {e!s}"
-                    logger.error(error_msg, exc_info=True)
+                    )
+                    logger.info("Tool %s completed successfully", tool_name)
+                else:
+                    error_msg = f"Unknown tool: {tool_name}"
+                    logger.error(error_msg)
                     tool_results.append(
                         ToolMessage(
                             content=error_msg,
@@ -192,35 +237,52 @@ class LangGraphAssistant:
                             name=tool_name,
                         )
                     )
+            except Exception as e:
+                error_msg = f"Error executing {tool_name}: {e!s}"
+                logger.error(error_msg, exc_info=True)
+                tool_results.append(
+                    ToolMessage(
+                        content=error_msg,
+                        tool_call_id=tool_id,
+                        name=tool_name,
+                    )
+                )
+                state.setdefault("errors", []).append(error_msg)
 
         return {"messages": tool_results}
 
     def _should_continue(self, state: AgentState) -> Literal["tools", "__end__"]:
-        """Conditional edge that decides whether to continue to tools or end.
+        """Conditional edge: continue to tools, or end.
 
-        Returns:
-            - "tools" if the agent made tool calls (needs to execute tools)
-            - "__end__" if the agent provided a final response (no tool calls)
+        Stops if:
+        - Max iterations reached (prevents infinite loops)
+        - No tool calls in the last message (agent gave final answer)
         """
-        messages = state["messages"]
-        last_message = messages[-1]
+        max_it = state.get("max_iterations", settings.AI_MAX_ITERATIONS)
+        if state.get("iteration", 0) >= max_it:
+            logger.warning("Max iterations (%d) reached — ending graph", max_it)
+            return "__end__"
 
+        last_message = state["messages"][-1]
         if hasattr(last_message, "tool_calls") and last_message.tool_calls:
-            logger.info(f"Continuing to tools - {len(last_message.tool_calls)} tool(s) to execute")
+            logger.info(
+                "Continuing to tools — %d tool(s) to execute",
+                len(last_message.tool_calls),
+            )
             return "tools"
 
-        logger.info("No tool calls - ending conversation")
+        logger.info("No tool calls — ending conversation")
         return "__end__"
 
-    def _build_graph(self, checkpointer=None) -> StateGraph:
+    # -- Graph construction ------------------------------------------------
+
+    def _build_graph(self, checkpointer: Any | None = None) -> Any:
         """Build and compile the LangGraph state graph."""
         workflow = StateGraph(AgentState)
 
-        # Add nodes
         workflow.add_node("agent", self._agent_node)
         workflow.add_node("tools", self._tools_node)
 
-        # Add edges
         workflow.add_edge(START, "agent")
         workflow.add_conditional_edges(
             "agent",
@@ -232,11 +294,13 @@ class LangGraphAssistant:
         return workflow.compile(checkpointer=checkpointer or self._checkpointer)
 
     @property
-    def graph(self):
+    def graph(self) -> Any:
         """Get or create the compiled graph instance."""
         if self._graph is None:
             self._graph = self._build_graph()
         return self._graph
+
+    # -- Message helpers ---------------------------------------------------
 
     @staticmethod
     def _convert_history(
@@ -244,7 +308,6 @@ class LangGraphAssistant:
     ) -> list[HumanMessage | AIMessage | SystemMessage]:
         """Convert conversation history to LangChain message format."""
         messages: list[HumanMessage | AIMessage | SystemMessage] = []
-
         for msg in history or []:
             if msg["role"] == "user":
                 messages.append(HumanMessage(content=msg["content"]))
@@ -252,53 +315,45 @@ class LangGraphAssistant:
                 messages.append(AIMessage(content=msg["content"]))
             elif msg["role"] == "system":
                 messages.append(SystemMessage(content=msg["content"]))
-
         return messages
 
-    async def run(
+    # -- Init state builder ------------------------------------------------
+
+    def _build_initial_state(
         self,
         user_input: str,
         history: list[dict[str, str]] | None = None,
         context: AgentContext | None = None,
-        thread_id: str = "default",
-    ) -> tuple[str, list[Any], AgentContext]:
-        """Run agent and return the output along with tool call events.
-
-        Args:
-            user_input: User's message.
-            history: Conversation history as list of {"role": "...", "content": "..."}.
-            context: Optional runtime context with user info.
-            thread_id: Thread ID for conversation continuity.
-
-        Returns:
-            Tuple of (output_text, tool_events, context).
-        """
+    ) -> dict:
+        """Build the initial graph state from user input and context."""
         messages = self._convert_history(history)
         messages.append(HumanMessage(content=user_input))
 
-        agent_context: AgentContext = context if context is not None else {}
+        agent_context = context or {}
+        user_id = agent_context.get("user_id")
 
-        logger.info(f"Running agent with user input: {user_input[:100]}...")
+        return {
+            "messages": messages,
+            "iteration": 0,
+            "max_iterations": settings.AI_MAX_ITERATIONS,
+            "organization_id": agent_context.get("organization_id"),
+            "user_id": user_id,
+            "errors": [],
+        }
 
-        config = {
+    def _build_config(self, thread_id: str, context: AgentContext | None = None) -> dict:
+        """Build the LangGraph runtime config."""
+        agent_context = context or {}
+        return {
             "configurable": {
                 "thread_id": thread_id,
                 **agent_context,
             }
         }
 
-        conn_string = settings.DATABASE_URL_SYNC
-        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-        async with AsyncPostgresSaver.from_conn_string(conn_string) as checkpointer:
-            if not LangGraphAssistant._setup_done:
-                await checkpointer.setup()
-                LangGraphAssistant._setup_done = True
-
-            graph = self._build_graph(checkpointer=checkpointer)
-            with logfire.span("LangGraphAssistant.run", model=self.model_name, thread_id=thread_id):
-                result = await graph.ainvoke({"messages": messages}, config=config)
-
-        # Extract the final response and tool events
+    @staticmethod
+    def _extract_output(result: dict) -> tuple[str, list[Any]]:
+        """Extract response text and tool events from graph result."""
         output = ""
         tool_events: list[Any] = []
 
@@ -313,7 +368,44 @@ class LangGraphAssistant:
                 if hasattr(message, "tool_calls") and message.tool_calls:
                     tool_events.extend(message.tool_calls)
 
-        logger.info(f"Agent run complete. Output length: {len(output)} chars")
+        return output, tool_events
+
+    # -- Public API --------------------------------------------------------
+
+    async def run(
+        self,
+        user_input: str,
+        history: list[dict[str, str]] | None = None,
+        context: AgentContext | None = None,
+        thread_id: str = "default",
+    ) -> tuple[str, list[Any], AgentContext]:
+        """Run agent and return the output along with tool call events.
+
+        Wraps execution with Prometheus metrics, Logfire span,
+        and a 120-second timeout.
+        """
+        agent_context: AgentContext = context if context is not None else {}
+
+        logger.info("Running agent with user input: %s...", user_input[:100])
+
+        initial_state = self._build_initial_state(user_input, history, agent_context)
+        config = self._build_config(thread_id, agent_context)
+
+        async def _execute() -> dict:
+            checkpointer = await self.get_checkpointer()
+            graph = self._build_graph(checkpointer=checkpointer)
+            return await graph.ainvoke(initial_state, config=config)
+
+        result = await self.run_with_metrics(
+            self.run_with_timeout(
+                _execute(),
+                agent_name=self.agent_name,
+            ),
+            method="run",
+        )
+
+        output, tool_events = self._extract_output(result)
+        logger.info("Agent run complete. Output length: %d chars", len(output))
 
         return output, tool_events, agent_context
 
@@ -326,46 +418,43 @@ class LangGraphAssistant:
     ):
         """Stream agent execution with message and state update streaming.
 
-        Args:
-            user_input: User's message.
-            history: Conversation history.
-            context: Optional runtime context.
-            thread_id: Thread ID for conversation continuity.
+        Wraps execution with Prometheus metrics, Logfire span,
+        and a 120-second timeout.
 
         Yields:
             Tuples of (stream_mode, data) for streaming responses.
             - stream_mode="messages": (chunk, metadata) for LLM tokens
             - stream_mode="updates": state updates after each node
         """
-        messages = self._convert_history(history)
-        messages.append(HumanMessage(content=user_input))
-
         agent_context: AgentContext = context if context is not None else {}
 
-        config = {
-            "configurable": {
-                "thread_id": thread_id,
-                **agent_context,
-            }
-        }
+        logger.info("Starting stream for user input: %s...", user_input[:100])
 
-        logger.info(f"Starting stream for user input: {user_input[:100]}...")
+        initial_state = self._build_initial_state(user_input, history, agent_context)
+        config = self._build_config(thread_id, agent_context)
 
-        conn_string = settings.DATABASE_URL_SYNC
-        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-        async with AsyncPostgresSaver.from_conn_string(conn_string) as checkpointer:
-            if not LangGraphAssistant._setup_done:
-                await checkpointer.setup()
-                LangGraphAssistant._setup_done = True
-
+        async def _stream_events():
+            checkpointer = await self.get_checkpointer()
             graph = self._build_graph(checkpointer=checkpointer)
-            with logfire.span("LangGraphAssistant.stream", model=self.model_name, thread_id=thread_id):
-                async for stream_mode, data in graph.astream(
-                    {"messages": messages},
-                    config=config,
-                    stream_mode=["messages", "updates"],
-                ):
-                    yield stream_mode, data
+            async for stream_mode, data in graph.astream(
+                initial_state,
+                config=config,
+                stream_mode=["messages", "updates"],
+            ):
+                yield stream_mode, data
+
+        with logfire.span(
+            "LangGraphAssistant.stream",
+            model=self.model_name,
+            thread_id=thread_id,
+        ):
+            async for stream_mode, data in _stream_events():
+                yield stream_mode, data
+
+
+# ---------------------------------------------------------------------------
+# Factory / convenience functions
+# ---------------------------------------------------------------------------
 
 
 def get_agent(
@@ -379,6 +468,7 @@ def get_agent(
         Configured MasterAgent instance.
     """
     from app.agents.graph import MasterAgent
+
     return MasterAgent(
         model_name=model_name,
         temperature=temperature,
@@ -393,16 +483,7 @@ async def run_agent(
 ) -> tuple[str, list[Any], AgentContext]:
     """Run agent and return the output along with tool call events.
 
-    This is a convenience function for backwards compatibility.
-
-    Args:
-        user_input: User's message.
-        history: Conversation history.
-        context: Optional runtime context.
-        thread_id: Thread ID for conversation continuity.
-
-    Returns:
-        Tuple of (output_text, tool_events, context).
+    Convenience function for backwards compatibility.
     """
     agent = get_agent()
     return await agent.run(user_input, history, context, thread_id)

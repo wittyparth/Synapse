@@ -52,15 +52,19 @@ class TestSupervisorAgent:
         assert result["confidence"] == 0.9
 
     @pytest.mark.asyncio
-    async def test_dispatch_stream_fallback(self) -> None:
+    async def test_dispatch_stream_no_db(self) -> None:
+        """dispatch_stream yields a route event + db-missing result when db is None."""
         llm = AsyncMock()
         llm.invoke = AsyncMock(return_value='{"category": "conflict", "confidence": 0.8, "reasoning": "checking conflicts"}')
         agent = SupervisorAgent(llm=llm)
         stream_results = []
         async for chunk in agent.dispatch_stream("Are there conflicts?", organization_id=uuid4()):
             stream_results.append(chunk)
-        assert len(stream_results) == 1
-        assert "Fell back to mock routing" in stream_results[0]
+        # First event is always the routing decision
+        assert len(stream_results) == 2
+        assert stream_results[0]["type"] == "route"
+        assert stream_results[1]["type"] == "result"
+        assert "database" in stream_results[1]["data"].lower()
 
 
 class TestConsolidationAgent:
