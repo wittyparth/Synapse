@@ -412,6 +412,32 @@ class Settings(BaseSettings):
     # Enable type compatibility matrix enforcement
     KG_RESOLVER_ENABLE_TYPE_MATRIX: bool = True
 
+    # === Knowledge Graph Builder ===
+    # Chunks per LLM extraction call
+    KG_BUILDER_BATCH_SIZE: int = 5
+    # Max concurrent extractions for parallel processing
+    KG_BUILDER_MAX_CONCURRENT_EXTRACTIONS: int = 3
+    # Max concurrent resolution tasks
+    KG_BUILDER_MAX_CONCURRENT_RESOLUTION: int = 5
+    # HITL gates for destructive merge/alias operations
+    KG_BUILDER_HITL_ENABLED: bool = True
+    # Skip re-extraction when document content_hash matches last processed hash
+    KG_BUILDER_CONTENT_HASH_SKIP: bool = True
+    # Relationship page size for paginated queries in description synthesis
+    KG_BUILDER_RELATIONSHIP_PAGE_SIZE: int = 500
+    # Max pages for relationship queries (safety limit)
+    KG_BUILDER_RELATIONSHIP_MAX_PAGES: int = 10
+    # Small document threshold (paragraphs) — below this use single-batch extraction
+    KG_BUILDER_SMALL_DOC_PARAGRAPH_THRESHOLD: int = 6
+    # Idempotency key TTL (seconds, 0 = disabled)
+    KG_BUILDER_IDEMPOTENCY_TTL: int = 86400
+    # Model override for builder LLM extraction (empty = use AI_MODEL)
+    KG_BUILDER_EXTRACTION_MODEL: str = ""
+    # Provider override for builder extraction LLM (empty = use LLM_PROVIDER)
+    KG_BUILDER_EXTRACTION_PROVIDER: str = ""
+    # Enable per-document step progress tracking
+    KG_BUILDER_PROGRESS_TRACKING: bool = True
+
     # Document Parser
 
     # Google Drive (optional, for document ingestion via service account)
