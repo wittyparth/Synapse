@@ -188,6 +188,50 @@ kg_extraction_failures_total = Counter(
     labelnames=["reason"],
 )
 
+# === KG Resolver Metrics (Phase 4) ===
+kg_resolver_stage1_hits_total = Counter(
+    "synapse_kg_resolver_stage1_hits_total",
+    "Total resolver Stage 1 (exact/fuzzy) hits",
+)
+kg_resolver_stage2_hits_total = Counter(
+    "synapse_kg_resolver_stage2_hits_total",
+    "Total resolver Stage 2 (embedding) hits",
+)
+kg_resolver_llm_calls_total = Counter(
+    "synapse_kg_resolver_llm_calls_total",
+    "Total resolver LLM verification calls",
+)
+kg_resolver_duration_seconds = Histogram(
+    "synapse_kg_resolver_duration_seconds",
+    "Resolver duration in seconds",
+    buckets=(0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, float("inf")),
+)
+kg_resolver_batch_size = Histogram(
+    "synapse_kg_resolver_batch_size",
+    "Resolver batch size distribution",
+    buckets=(1, 2, 5, 10, 20, 50),
+)
+kg_resolver_cache_hit_total = Counter(
+    "synapse_kg_resolver_cache_hit_total",
+    "Total resolver cache hits by cache type",
+    labelnames=["cache_type"],  # embedding, cross_encoder, resolution
+)
+kg_resolver_cache_miss_total = Counter(
+    "synapse_kg_resolver_cache_miss_total",
+    "Total resolver cache misses by cache type",
+    labelnames=["cache_type"],
+)
+kg_resolver_confidence_gauge = Gauge(
+    "synapse_kg_resolver_confidence",
+    "Resolver confidence score distribution",
+    labelnames=["action"],  # create_new, merge, alias
+)
+kg_resolver_accuracy_gauge = Gauge(
+    "synapse_kg_resolver_accuracy",
+    "Resolver historical accuracy by method",
+    labelnames=["resolution_method"],
+)
+
 # === Cost Tracking ===
 rag_query_cost_total = Counter(
     "synapse_rag_query_cost_total",
@@ -231,4 +275,13 @@ def register_custom_metrics() -> None:
         webhook_delivery_duration_seconds,
         onboarding_path_generation_seconds,
         circuit_breaker_open_total,
+        kg_resolver_stage1_hits_total,
+        kg_resolver_stage2_hits_total,
+        kg_resolver_llm_calls_total,
+        kg_resolver_duration_seconds,
+        kg_resolver_batch_size,
+        kg_resolver_cache_hit_total,
+        kg_resolver_cache_miss_total,
+        kg_resolver_confidence_gauge,
+        kg_resolver_accuracy_gauge,
     )

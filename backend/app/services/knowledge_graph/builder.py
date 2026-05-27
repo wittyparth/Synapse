@@ -22,98 +22,10 @@ from app.services.knowledge_graph.extractor import (
     ExtractedRelationship,
     ExtractionResult,
 )
+from app.repositories.protocols import EntityRepoProtocol
 from app.services.knowledge_graph.resolver import EntityResolver, ResolutionResult, ResolvableEntity
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Protocols for dependency injection / testability
-# ---------------------------------------------------------------------------
-
-
-class EntityRepoProtocol(Protocol):
-    """Protocol for entity repository write operations used by the builder.
-
-    Mirrors the module-level functions in ``app.repositories.entity_repo``
-    so that the builder can be tested with mocks.
-    """
-
-    async def create_entity(
-        self,
-        db: AsyncSession,
-        *,
-        organization_id: UUID,
-        entity_type: str,
-        name: str,
-        normalized_name: str,
-        description: str | None = None,
-        properties: dict[str, Any] | None = None,
-        source_document_ids: list[str] | None = None,
-        extraction_confidence: float = 1.0,
-    ) -> object: ...
-
-    async def update_entity(
-        self,
-        db: AsyncSession,
-        entity: object,
-        *,
-        name: str | None = None,
-        description: str | None = None,
-        properties: dict[str, Any] | None = None,
-        source_document_ids: list[str] | None = None,
-        extraction_confidence: float | None = None,
-    ) -> object: ...
-
-    async def version_entity(
-        self,
-        db: AsyncSession,
-        entity_id: UUID,
-        *,
-        description: str | None = None,
-        properties: dict[str, Any] | None = None,
-        source_document_ids: list[str] | None = None,
-        extraction_confidence: float | None = None,
-    ) -> object: ...
-
-    async def create_relationship(
-        self,
-        db: AsyncSession,
-        *,
-        organization_id: UUID,
-        source_entity_id: UUID,
-        target_entity_id: UUID,
-        relationship_type: str,
-        description: str | None = None,
-        properties: dict[str, Any] | None = None,
-        source_document_ids: list[str] | None = None,
-        extraction_confidence: float = 1.0,
-    ) -> object: ...
-
-    async def update_relationship(
-        self,
-        db: AsyncSession,
-        rel: object,
-        *,
-        description: str | None = None,
-        properties: dict[str, Any] | None = None,
-        source_document_ids: list[str] | None = None,
-    ) -> object: ...
-
-    async def create_alias(
-        self,
-        db: AsyncSession,
-        *,
-        organization_id: UUID,
-        canonical_entity_id: UUID,
-        alias_name: str,
-        normalized_alias: str,
-        resolution_method: str = "llm_verified",
-        resolution_confidence: float = 1.0,
-    ) -> object: ...
-
-    async def get_entity_by_normalized_name(
-        self, db: AsyncSession, organization_id: UUID, normalized_name: str
-    ) -> object | None: ...
 
 
 class DocumentLoaderProtocol(Protocol):
