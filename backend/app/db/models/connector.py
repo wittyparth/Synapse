@@ -6,11 +6,42 @@ from enum import StrEnum
 from typing import Any
 
 from sqlalchemy import JSON as SA_JSON
-from sqlalchemy import Column, DateTime, ForeignKey, Text, func
+from sqlalchemy import Column, DateTime, ForeignKey, Text, func, TypeDecorator
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlmodel import Field, SQLModel
 
 from app.db.base import TimestampMixin
+from app.services.token_encryption import get_token_encryption_service
+
+
+class EncryptedText(TypeDecorator):
+    """SQLAlchemy TypeDecorator that encrypts text on write and decrypts on read.
+
+    Uses TokenEncryptionService.
+    """
+
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        service = get_token_encryption_service()
+        if service.is_encrypted(value):
+            return value
+        return service.encrypt(value)
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        service = get_token_encryption_service()
+        if service.is_encrypted(value):
+            try:
+                return service.decrypt(value)
+            except Exception:
+                # Fallback to returning original value if decryption fails (e.g. old unencrypted tokens)
+                return value
+        return value
 
 
 class ConnectorType(StrEnum):
@@ -43,8 +74,8 @@ class Connector(TimestampMixin, SQLModel, table=True):
     connector_type: str = Field(max_length=20)
     display_name: str | None = Field(default=None, max_length=128)
     # OAuth fields
-    access_token: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    refresh_token: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    access_token: str | None = Field(default=None, sa_column=Column(EncryptedText, nullable=True))
+    refresh_token: str | None = Field(default=None, sa_column=Column(EncryptedText, nullable=True))
     token_expires_at: datetime | None = Field(
         default=None, sa_type=DateTime(timezone=True), sa_column_kwargs={"nullable": True}
     )

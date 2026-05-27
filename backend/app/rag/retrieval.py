@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -28,6 +29,7 @@ class BaseRetrievalService(ABC):
         limit: int = 5,
         min_score: float = 0.0,
         filter: str = "",
+        use_compression: bool = False,
     ) -> list[SearchResult]:
         """Execute the retrieval pipeline to find relevant chunks.
 
@@ -37,6 +39,7 @@ class BaseRetrievalService(ABC):
             limit: Maximum number of results to return.
             min_score: Minimum similarity score threshold (0.0 to 1.0).
             filter: Optional filter expression for the search.
+            use_compression: Whether to compress results using LLM.
 
         Returns:
             List of SearchResult objects sorted by relevance.
@@ -73,6 +76,7 @@ class BaseRetrievalService(ABC):
         min_score: float = 0.0,
         filter: str = "",
         use_reranker: bool = False,
+        use_compression: bool = False,
     ) -> list[SearchResult]:
         """Retrieve child chunks, then fetch their parent chunks for context.
 
@@ -84,6 +88,7 @@ class BaseRetrievalService(ABC):
             min_score: Minimum similarity score threshold.
             filter: Optional filter expression.
             use_reranker: Whether to use reranking.
+            use_compression: Whether to compress results using LLM.
 
         Returns:
             List of SearchResult objects containing parent content.
@@ -116,84 +121,6 @@ class RetrievalService(BaseRetrievalService):
         self.rerank_service = rerank_service
         self._reranker_enabled = rerank_service is not None and rerank_service.is_enabled
         self._hybrid_enabled = settings.enable_hybrid_search
-        self._bm25_index: dict[str, object] = {}  # collection_name -> BM25 index
-
-    @staticmethod
-    def _rrf_fuse(
-        vector_results: list[SearchResult],
-        bm25_results: list[SearchResult],
-        k: int = 60,
-        dense_weight: float = 0.5,
-        bm25_weight: float = 0.5,
-    ) -> list[SearchResult]:
-        """Reciprocal Rank Fusion of vector and BM25 results."""
-        scores: dict[str, float] = {}
-        result_map: dict[str, SearchResult] = {}
-
-        for rank, r in enumerate(vector_results):
-            key = (
-                f"{r.parent_doc_id}:{r.metadata.get('chunk_num', '')}"
-                if r.parent_doc_id
-                else hashlib.md5(r.content.encode()).hexdigest()
-            )
-            scores[key] = scores.get(key, 0.0) + dense_weight * (1.0 / (k + rank + 1))
-            result_map[key] = r
-
-        for rank, r in enumerate(bm25_results):
-            key = (
-                f"{r.parent_doc_id}:{r.metadata.get('chunk_num', '')}"
-                if r.parent_doc_id
-                else hashlib.md5(r.content.encode()).hexdigest()
-            )
-            scores[key] = scores.get(key, 0.0) + bm25_weight * (1.0 / (k + rank + 1))
-            if key not in result_map:
-                result_map[key] = r
-
-        sorted_keys = sorted(scores, key=lambda x: scores[x], reverse=True)
-        return [
-            SearchResult(
-                content=result_map[key].content,
-                score=scores[key],
-                metadata=result_map[key].metadata,
-                parent_doc_id=result_map[key].parent_doc_id,
-            )
-            for key in sorted_keys
-        ]
-
-    async def _bm25_search(
-        self, query: str, collection_name: str, limit: int
-    ) -> list[SearchResult]:
-        """BM25 keyword search over stored documents."""
-        try:
-            from rank_bm25 import BM25Okapi
-        except ImportError:
-            logger.warning("rank-bm25 not installed, skipping BM25 search")
-            return []
-
-        # Retrieve keyword-matching candidates from the vector store
-        candidates = await self.store.keyword_search(
-            collection_name=collection_name, query=query, limit=100
-        )
-        if not candidates:
-            return []
-
-        # Build local BM25 index only on matching candidates
-        corpus = [r.content.lower().split() for r in candidates]
-        bm25 = BM25Okapi(corpus)
-        query_tokens = query.lower().split()
-        bm25_scores = bm25.get_scores(query_tokens)
-
-        scored = sorted(zip(candidates, bm25_scores), key=lambda x: x[1], reverse=True)
-        return [
-            SearchResult(
-                content=r.content,
-                score=float(s),
-                metadata=r.metadata,
-                parent_doc_id=r.parent_doc_id,
-            )
-            for r, s in scored[:limit]
-            if s > 0
-        ]
 
     async def retrieve(
         self,
@@ -205,6 +132,7 @@ class RetrievalService(BaseRetrievalService):
         use_reranker: bool = False,
         dense_weight: float = 0.5,
         bm25_weight: float = 0.5,
+        use_compression: bool = False,
     ) -> list[SearchResult]:
         """Execute the retrieval pipeline: Vector Search + Reranking (optional) + Filtering.
 
@@ -215,6 +143,9 @@ class RetrievalService(BaseRetrievalService):
             min_score: Minimum similarity score threshold (0.0 to 1.0).
             filter: Optional filter expression for the search.
             use_reranker: Whether to use reranking (if configured).
+            dense_weight: Dense vector search weight.
+            bm25_weight: BM25 sparse search weight.
+            use_compression: Whether to compress results using LLM.
 
         Returns:
             List of SearchResult objects sorted by relevance.
@@ -248,20 +179,6 @@ class RetrievalService(BaseRetrievalService):
             f"[RETRIEVAL] Vector search completed in {search_time:.3f}s, "
             f"found {len(raw_results)} results"
         )
-
-        # Step 1b: Hybrid search (BM25 + vector fusion) if enabled locally (only if not already native)
-        from app.rag.vectorstore import QdrantVectorStore
-        is_qdrant = isinstance(self.store, QdrantVectorStore)
-        if self._hybrid_enabled and not is_qdrant:
-            bm25_results = await self._bm25_search(query, collection_name, limit * fetch_multiplier)
-            if bm25_results:
-                raw_results = self._rrf_fuse(
-                    raw_results,
-                    bm25_results,
-                    dense_weight=dense_weight,
-                    bm25_weight=bm25_weight,
-                )
-                logger.info(f"[RETRIEVAL] Hybrid search: fused {len(raw_results)} results")
 
         # Log initial results
         for i, r in enumerate(raw_results[:3]):
@@ -323,6 +240,10 @@ class RetrievalService(BaseRetrievalService):
 
         # Apply final limit
         final_results = deduped_results[:limit]
+
+        if use_compression:
+            logger.info(f"[RETRIEVAL] Compressing retrieval results for query: '{query[:50]}...'")
+            final_results = await self.compress_documents(query, final_results)
 
         total_time = time.time() - start_time
         logger.info(
@@ -425,6 +346,7 @@ class RetrievalService(BaseRetrievalService):
         min_score: float = 0.0,
         filter: str = "",
         use_reranker: bool = False,
+        use_compression: bool = False,
     ) -> list[SearchResult]:
         """Retrieve child chunks, then fetch their parent chunks for context."""
         child_results = await self.retrieve(
@@ -477,4 +399,71 @@ class RetrievalService(BaseRetrievalService):
                 r.content = parent_content
             final_results.append(r)
 
+        if use_compression:
+            logger.info(f"[RETRIEVAL] Compressing parent-context retrieval results for query: '{query[:50]}...'")
+            final_results = await self.compress_documents(query, final_results)
+
         return final_results
+
+    async def compress_documents(
+        self,
+        query: str,
+        results: list[SearchResult],
+        llm: object | None = None,
+    ) -> list[SearchResult]:
+        """Compress retrieved document chunks by extracting only the relevant parts using an LLM.
+
+        If LLM extraction fails or returns NO_RELEVANT_INFO, the chunk is excluded.
+        If all chunks are excluded, falls back to the original results.
+        """
+        if not results:
+            return []
+
+        if not llm:
+            from app.services.llm import get_default_llm
+            try:
+                llm = get_default_llm()
+            except Exception as e:
+                logger.warning(f"Could not get default LLM for contextual compression: {e}")
+                return results
+
+        async def compress_one(r: SearchResult) -> SearchResult | None:
+            prompt = (
+                "You are an information extraction assistant. Your task is to extract ONLY the relevant facts, sentences, or paragraphs "
+                "from the provided context that directly help answer the user query. Do not add, explain, or interpret anything.\n\n"
+                f"User Query: {query}\n\n"
+                f"Context:\n\"\"\"\n{r.content}\n\"\"\"\n\n"
+                "Instructions:\n"
+                "- Extract only the relevant snippets verbatim or near-verbatim.\n"
+                "- If the context does not contain any relevant information to help answer the query, output exactly: NO_RELEVANT_INFO.\n"
+                "- Keep your response short and concise.\n\n"
+                "Extraction:"
+            )
+            try:
+                extracted = await llm.invoke(prompt)
+                extracted = extracted.strip()
+                if "NO_RELEVANT_INFO" in extracted or not extracted:
+                    return None
+                
+                # Copy metadata and keep original content
+                metadata = r.metadata.copy()
+                metadata["original_content"] = r.content
+                return SearchResult(
+                    content=extracted,
+                    score=r.score,
+                    metadata=metadata,
+                    parent_doc_id=r.parent_doc_id,
+                )
+            except Exception as exc:
+                logger.warning(f"Error compressing chunk: {exc}")
+                return r
+
+        tasks = [compress_one(res) for res in results]
+        compressed_raw = await asyncio.gather(*tasks)
+
+        compressed_results = [c for c in compressed_raw if c is not None]
+        if not compressed_results:
+            logger.info("All chunks filtered out by compression, falling back to original results")
+            return results
+
+        return compressed_results

@@ -335,7 +335,7 @@ class QdrantVectorStore(BaseVectorStore):
                 metadata=hit.payload.get("metadata", {}),
                 parent_doc_id=hit.payload.get("parent_doc_id"),
             )
-            for hit in results
+            for hit in hits
         ]
 
     async def get_collection_info(self, collection_name: str) -> CollectionInfo:

@@ -1,9 +1,26 @@
-"""Evaluation harness — run RAGAS evaluations, compute metrics, track over time."""
+"""Evaluation Service — production-grade RAGAS eval harness with DB persistence,
+live query pipeline wiring, regression detection, and CI/CD integration.
+
+Architecture:
+  EvalService.run_evaluation()
+    ├── call answer_fn(question) → {answer, contexts, latency_ms, token_count?}
+    ├── compute RAGAS metrics (or heuristic fallback)
+    ├── persist EvaluationRun + per-question EvaluationResults to DB
+    ├── detect regressions vs previous run
+    └── return EvalReport
+
+  build_live_answer_fn(hybrid_search, llm, org_id)
+    └── wraps HybridSearchService + AnswerSynthesizer into an async callable
+        that matches the answer_fn protocol — used for real eval runs.
+"""
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import time
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -13,7 +30,10 @@ from app.core.metrics import eval_metric_gauge, eval_run_counter
 
 logger = logging.getLogger(__name__)
 
-# Minimum metric thresholds from feature spec
+# ---------------------------------------------------------------------------
+# Metric thresholds — define the CI/CD pass/fail gate
+# ---------------------------------------------------------------------------
+
 THRESHOLDS: dict[str, float] = {
     "faithfulness": 0.90,
     "answer_relevancy": 0.85,
@@ -21,57 +41,112 @@ THRESHOLDS: dict[str, float] = {
     "context_recall": 0.85,
 }
 
-# Dataset entry: question, ground_truth, contexts
+# Minimum delta (negative) allowed before flagging a regression
+REGRESSION_DELTA: float = -0.05
+
 EvalEntry = dict[str, Any]
 
 
-class RAGASEvalProtocol:
-    """Minimal RAGAS evaluation wrapper that doesn't require the full RAGAS runtime
-    at import time. Uses the ragas library when available."""
+# ---------------------------------------------------------------------------
+# Live answer_fn builder — wires the real query pipeline
+# ---------------------------------------------------------------------------
 
-    @staticmethod
-    async def measure(
-        questions: list[str],
-        answers: list[str],
-        contexts: list[list[str]],
-        ground_truths: list[list[str]] | None = None,
-    ) -> dict[str, float]:
-        """Compute RAGAS metrics for a set of Q/A pairs.
 
-        Returns dict with keys: faithfulness, answer_relevancy, context_precision,
-        context_recall (where available).
-        """
-        try:
-            from datasets import Dataset
-            from ragas import evaluate
-            from ragas.metrics import (
-                answer_relevancy,
-                context_precision,
-                context_recall,
-                faithfulness,
-            )
+def build_live_answer_fn(
+    hybrid_search: Any,
+    llm: Any,
+    org_id: UUID,
+    *,
+    top_k: int = 6,
+) -> Any:
+    """Build an async callable that wraps the live Synapse query pipeline.
 
-            data = {
-                "question": questions,
-                "answer": answers,
-                "contexts": contexts,
+    The returned function matches the protocol:
+        async def answer_fn(question: str) -> dict:
+            return {
+                "answer": str,
+                "contexts": list[str],  # raw text of each retrieved doc chunk
+                "latency_ms": int,
+                "token_count": int | None,
             }
-            if ground_truths:
-                data["ground_truth"] = ground_truths
 
-            dataset = Dataset.from_dict(data)
-            result = evaluate(
-                dataset,
-                metrics=[faithfulness, answer_relevancy, context_precision, context_recall],
-            )
-            scores = {k: float(v) for k, v in result.items() if v is not None}
-            return scores
-        except ImportError:
-            logger.warning("RAGAS or datasets not installed — using heuristic scoring")
-            return _heuristic_score(questions, answers, contexts, ground_truths)
-        except Exception as exc:
-            logger.error("RAGAS evaluation failed: %s", exc)
-            return _heuristic_score(questions, answers, contexts, ground_truths)
+    Args:
+        hybrid_search: HybridSearchService instance.
+        llm: LLMClient instance (must implement .invoke()).
+        org_id: Organisation scope for retrieval.
+        top_k: Number of documents to retrieve per question.
+    """
+    from app.services.query_reasoning import AnswerSynthesizer
+
+    synthesizer = AnswerSynthesizer(llm)
+
+    async def _answer_fn(question: str) -> dict[str, Any]:
+        start = time.monotonic()
+        docs = await hybrid_search.search(question, org_id, top_k=top_k)
+        result = await synthesizer.synthesize(question, docs)
+        latency_ms = int((time.monotonic() - start) * 1000)
+
+        contexts = []
+        for doc in docs:
+            content = getattr(doc, "content", None) or getattr(doc, "text", None) or ""
+            if content:
+                contexts.append(str(content))
+
+        return {
+            "answer": result.get("answer", ""),
+            "contexts": contexts,
+            "latency_ms": latency_ms,
+            "token_count": None,  # extended by LLM client if it exposes usage
+        }
+
+    return _answer_fn
+
+
+# ---------------------------------------------------------------------------
+# Per-question RAGAS scorer
+# ---------------------------------------------------------------------------
+
+
+async def _compute_ragas_scores(
+    questions: list[str],
+    answers: list[str],
+    contexts: list[list[str]],
+    ground_truths: list[list[str]] | None = None,
+) -> dict[str, float]:
+    """Compute RAGAS metrics. Falls back to heuristics if RAGAS is not installed."""
+    try:
+        from datasets import Dataset
+        from ragas import evaluate
+        from ragas.metrics import (
+            answer_relevancy,
+            context_precision,
+            context_recall,
+            faithfulness,
+        )
+
+        data: dict[str, Any] = {
+            "question": questions,
+            "answer": answers,
+            "contexts": contexts,
+        }
+        if ground_truths and any(ground_truths):
+            # RAGAS expects list[str] per sample
+            data["ground_truth"] = [" ".join(gt) if gt else "" for gt in ground_truths]
+
+        dataset = Dataset.from_dict(data)
+        metrics_to_run = [faithfulness, answer_relevancy, context_precision]
+        if ground_truths and any(ground_truths):
+            metrics_to_run.append(context_recall)
+
+        result = evaluate(dataset, metrics=metrics_to_run)
+        return {k: round(float(v), 4) for k, v in result.items() if v is not None}
+
+    except ImportError:
+        logger.warning("ragas/datasets not installed — using heuristic scorer")
+        return _heuristic_score(questions, answers, contexts, ground_truths)
+    except Exception as exc:
+        logger.error("RAGAS evaluation failed: %s", exc, exc_info=True)
+        return _heuristic_score(questions, answers, contexts, ground_truths)
 
 
 def _heuristic_score(
@@ -80,45 +155,154 @@ def _heuristic_score(
     contexts: list[list[str]],
     ground_truths: list[list[str]] | None = None,
 ) -> dict[str, float]:
-    """Fallback scoring when RAGAS is unavailable."""
-    avg_faithfulness = 0.0
-    avg_relevancy = 0.0
-    avg_precision = 0.0
-    avg_recall = 0.0
-
+    """Bag-of-words heuristic fallback when RAGAS is unavailable."""
+    n = max(len(answers), 1)
+    faith = rel = prec = rec = 0.0
     for i, answer in enumerate(answers):
         ctx = " ".join(contexts[i]) if contexts[i] else ""
         gt = " ".join(ground_truths[i]) if ground_truths and ground_truths[i] else ""
+        q = questions[i] if i < len(questions) else ""
 
-        # Faithfulness heuristic: answer words found in context
         if ctx and answer:
-            answer_words = set(answer.lower().split())
-            ctx_words = set(ctx.lower().split())
-            overlap = len(answer_words & ctx_words)
-            avg_faithfulness += overlap / max(len(answer_words), 1)
-
-        # Relevancy heuristic: question words found in answer
-        if questions[i] and answer:
-            q_words = set(questions[i].lower().split())
             a_words = set(answer.lower().split())
-            overlap = len(q_words & a_words)
-            avg_relevancy += overlap / max(len(q_words), 1)
+            c_words = set(ctx.lower().split())
+            faith += len(a_words & c_words) / max(len(a_words), 1)
 
-        # Context precision: fraction of context that's useful (estimated)
+        if q and answer:
+            q_words = set(q.lower().split())
+            a_words = set(answer.lower().split())
+            rel += len(q_words & a_words) / max(len(q_words), 1)
+
         if ctx and gt:
-            gt_words = set(gt.lower().split())
-            ctx_words = set(ctx.lower().split())
-            overlap = len(gt_words & ctx_words)
-            avg_precision += overlap / max(len(ctx_words), 1)
-            avg_recall += overlap / max(len(gt_words), 1)
+            g_words = set(gt.lower().split())
+            c_words = set(ctx.lower().split())
+            overlap = len(g_words & c_words)
+            prec += overlap / max(len(c_words), 1)
+            rec += overlap / max(len(g_words), 1)
 
-    n = len(answers)
     return {
-        "faithfulness": round(avg_faithfulness / max(n, 1), 4),
-        "answer_relevancy": round(avg_relevancy / max(n, 1), 4),
-        "context_precision": round(avg_precision / max(n, 1), 4),
-        "context_recall": round(avg_recall / max(n, 1), 4),
+        "faithfulness": round(faith / n, 4),
+        "answer_relevancy": round(rel / n, 4),
+        "context_precision": round(prec / n, 4),
+        "context_recall": round(rec / n, 4),
     }
+
+
+# ---------------------------------------------------------------------------
+# Per-question scorer
+# ---------------------------------------------------------------------------
+
+
+def _score_single_question(
+    question: str,
+    answer: str,
+    contexts: list[str],
+    ground_truth: str,
+) -> dict[str, float]:
+    """Produce heuristic per-question scores (used for individual result rows)."""
+    scores = _heuristic_score(
+        [question],
+        [answer],
+        [contexts],
+        [[ground_truth]] if ground_truth else None,
+    )
+    return scores
+
+
+# ---------------------------------------------------------------------------
+# Regression detector
+# ---------------------------------------------------------------------------
+
+
+def _detect_regressions(
+    current_metrics: dict[str, float],
+    previous_metrics: dict[str, float],
+    *,
+    delta_threshold: float = REGRESSION_DELTA,
+) -> list[dict[str, Any]]:
+    """Compare current vs previous run metrics and flag regressions."""
+    regressions = []
+    for metric, current_val in current_metrics.items():
+        prev_val = previous_metrics.get(metric)
+        if prev_val is None:
+            continue
+        delta = current_val - prev_val
+        if delta < delta_threshold:
+            regressions.append(
+                {
+                    "metric": metric,
+                    "current": current_val,
+                    "previous": prev_val,
+                    "delta": round(delta, 4),
+                    "threshold": delta_threshold,
+                }
+            )
+    return regressions
+
+
+# ---------------------------------------------------------------------------
+# EvalReport dataclass
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class EvalReport:
+    """Full result returned by EvalService.run_evaluation()."""
+
+    run_id: str
+    dataset: str
+    dataset_size: int
+    metrics: dict[str, float]
+    thresholds: dict[str, float]
+    passed: bool
+    regressions: list[dict[str, Any]]
+    per_question: list[dict[str, Any]]
+    category_breakdown: dict[str, dict[str, Any]]
+    organization_id: str | None
+    triggered_by: str
+    commit_hash: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "dataset": self.dataset,
+            "dataset_size": self.dataset_size,
+            "metrics": self.metrics,
+            "thresholds": self.thresholds,
+            "passed": self.passed,
+            "regressions": self.regressions,
+            "per_question": self.per_question,
+            "category_breakdown": self.category_breakdown,
+            "organization_id": self.organization_id,
+            "triggered_by": self.triggered_by,
+            "commit_hash": self.commit_hash,
+        }
+
+    def __getitem__(self, key: Any) -> Any:
+        if not isinstance(key, str):
+            raise KeyError(key)
+        if hasattr(self, key):
+            return getattr(self, key)
+        raise KeyError(key)
+
+    def __contains__(self, key: Any) -> bool:
+        if not isinstance(key, str):
+            return False
+        return hasattr(self, key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return getattr(self, key, default)
+
+    def failed_metrics(self) -> list[str]:
+        return [
+            m for m, threshold in self.thresholds.items()
+            if self.metrics.get(m, 0.0) < threshold
+        ]
+
+    def summary_line(self) -> str:
+        parts = [f"{m}={v:.3f}" for m, v in sorted(self.metrics.items())]
+        status = "PASS ✓" if self.passed else "FAIL ✗"
+        return f"[{status}] {' | '.join(parts)}"
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +421,7 @@ GOLDEN_DATASET: list[EvalEntry] = [
         "category": "factoid",
     },
     {
-        "question": "What slowapi is used for?",
+        "question": "What is slowapi used for?",
         "ground_truth": "Rate limiting API endpoints",
         "contexts": [],
         "category": "factoid",
@@ -435,23 +619,52 @@ GOLDEN_DATASET: list[EvalEntry] = [
 
 
 # ---------------------------------------------------------------------------
-# EvalService
+# EvalService — production-grade orchestrator
 # ---------------------------------------------------------------------------
 
 
 class EvalService:
-    """Run evaluation suites, compute metrics, track history."""
+    """Run evaluation suites, compute metrics, persist results, detect regressions.
 
-    def __init__(self, db: Any = None) -> None:
+    Usage:
+        # With DB persistence (recommended in production):
+        svc = EvalService(db=db_session, organization_id=org_id)
+        answer_fn = build_live_answer_fn(hybrid_search, llm, org_id)
+        report = await svc.run_evaluation(answer_fn=answer_fn, triggered_by="ci_cd")
+
+        # Without DB (smoke tests, CI unit tests):
+        svc = EvalService()
+        report = await svc.run_evaluation(answer_fn=dummy_fn)
+    """
+
+    def __init__(
+        self,
+        db: Any = None,
+        organization_id: UUID | None = None,
+        *,
+        model_name: str | None = None,
+        agent_version: str | None = None,
+    ) -> None:
         self.db = db
+        self.organization_id = organization_id
+        self.model_name = model_name
+        self.agent_version = agent_version
+
+    # ------------------------------------------------------------------
+    # Dataset helpers
+    # ------------------------------------------------------------------
 
     def get_golden_dataset(self) -> list[EvalEntry]:
-        """Return the golden 50-question eval dataset."""
+        """Return the full 50-question golden dataset."""
         return GOLDEN_DATASET
 
     def get_dataset_by_category(self, category: str) -> list[EvalEntry]:
-        """Filter golden dataset by category."""
+        """Return golden dataset filtered by category."""
         return [e for e in GOLDEN_DATASET if e.get("category") == category]
+
+    # ------------------------------------------------------------------
+    # Core evaluation runner
+    # ------------------------------------------------------------------
 
     async def run_evaluation(
         self,
@@ -460,22 +673,38 @@ class EvalService:
         dataset: list[EvalEntry] | None = None,
         dataset_name: str = "golden",
         organization_id: UUID | None = None,
-    ) -> dict[str, Any]:
-        """Run an evaluation against the given answer function.
+        triggered_by: str = "manual",
+        run_name: str | None = None,
+        commit_hash: str | None = None,
+    ) -> EvalReport:
+        """Run a full evaluation against answer_fn.
+
+        Steps:
+            1. Call answer_fn for each entry → collect answers + contexts.
+            2. Compute suite-level RAGAS metrics.
+            3. Compute per-question heuristic scores.
+            4. Persist EvaluationRun + per EvaluationResult to DB (if db set).
+            5. Load previous run metrics → detect regressions.
+            6. Record Prometheus gauges.
+            7. Build and return EvalReport.
 
         Args:
-            answer_fn: Async callable that takes (question: str) -> dict with
-                'answer', 'contexts', 'latency_ms' keys.
-            dataset: List of eval entries (defaults to golden dataset).
-            dataset_name: Name of the dataset for tracking.
-            organization_id: Optional org scope.
+            answer_fn: Async callable (question: str) → dict(answer, contexts, latency_ms).
+            dataset: Eval entries (defaults to full golden dataset).
+            dataset_name: Name for tracking (e.g. "golden", "ci_factoid").
+            organization_id: Org scope (overrides constructor value).
+            triggered_by: "manual" | "ci_cd" | "scheduled".
+            run_name: Human-readable name for this run.
+            commit_hash: Git SHA for regression tracking.
 
         Returns:
-            Dict with run_id, metrics, per-question results, and pass/fail.
+            EvalReport dataclass (call .to_dict() for JSON-serialisable output).
         """
+        org_id = organization_id or self.organization_id
+        commit = commit_hash or os.getenv("GIT_COMMIT_SHA") or os.getenv("GITHUB_SHA")
         entries = dataset or GOLDEN_DATASET
-
         run_id = uuid4()
+
         questions: list[str] = []
         answers: list[str] = []
         contexts: list[list[str]] = []
@@ -486,80 +715,214 @@ class EvalService:
             "EvalService.run_evaluation",
             dataset=dataset_name,
             question_count=len(entries),
+            triggered_by=triggered_by,
         ):
             eval_run_counter.labels(eval_type="rag", status="started").inc()
 
+            # ----------------------------------------------------------------
+            # Step 1: Gather answers
+            # ----------------------------------------------------------------
             for entry in entries:
                 start = time.monotonic()
                 try:
                     result = await answer_fn(entry["question"])
-                    latency = int((time.monotonic() - start) * 1000)
-                except Exception:
-                    logger.error("Eval failed for question: %s", entry["question"][:50])
-                    result = {"answer": "", "contexts": []}
-                    latency = 0
+                    latency_ms = int((time.monotonic() - start) * 1000)
+                except Exception as exc:
+                    logger.error(
+                        "Eval failed for question %r: %s",
+                        entry["question"][:60],
+                        exc,
+                        exc_info=True,
+                    )
+                    result = {"answer": "", "contexts": [], "latency_ms": 0}
+                    latency_ms = 0
 
                 answer = result.get("answer", "")
                 ctxs = result.get("contexts", [])
+                if not isinstance(ctxs, list):
+                    ctxs = [str(ctxs)]
                 gt = entry.get("ground_truth", "")
+                token_count = result.get("token_count")
 
                 questions.append(entry["question"])
                 answers.append(answer)
-                contexts.append(ctxs if isinstance(ctxs, list) else [str(ctxs)])
+                contexts.append(ctxs)
                 ground_truths.append([gt] if gt else [])
+
+                # Per-question heuristic scores (fast, no LLM needed)
+                q_scores = _score_single_question(
+                    entry["question"], answer, ctxs, gt
+                )
 
                 per_question.append(
                     {
                         "question": entry["question"],
-                        "category": entry.get("category"),
+                        "category": entry.get("category", "unknown"),
                         "answer": answer,
                         "contexts": ctxs,
                         "ground_truth": gt,
-                        "latency_ms": latency,
+                        "latency_ms": latency_ms,
+                        "token_count": token_count,
+                        "scores": q_scores,
                     }
                 )
 
-            # Compute RAGAS metrics
-            ragas_scores = await RAGASEvalProtocol.measure(
+            # ----------------------------------------------------------------
+            # Step 2: Suite-level RAGAS metrics
+            # ----------------------------------------------------------------
+            ragas_scores = await _compute_ragas_scores(
                 questions=questions,
                 answers=answers,
                 contexts=contexts,
                 ground_truths=ground_truths if any(ground_truths) else None,
             )
 
-            # Determine pass/fail per threshold
+            # ----------------------------------------------------------------
+            # Step 3: Pass / fail gate
+            # ----------------------------------------------------------------
             passed = all(
                 ragas_scores.get(metric, 0.0) >= threshold
                 for metric, threshold in THRESHOLDS.items()
             )
 
-            # Record Prometheus metrics
-            eval_run_counter.labels(eval_type="rag", status="passed" if passed else "failed").inc()
+            # ----------------------------------------------------------------
+            # Step 4: Category breakdown
+            # ----------------------------------------------------------------
+            category_breakdown = _build_category_breakdown(per_question, ragas_scores)
+
+            # ----------------------------------------------------------------
+            # Step 5: Persist to DB
+            # ----------------------------------------------------------------
+            regressions: list[dict[str, Any]] = []
+            if self.db is not None:
+                try:
+                    regressions = await self._persist_and_detect_regressions(
+                        run_id=run_id,
+                        org_id=org_id,
+                        run_name=run_name,
+                        dataset_name=dataset_name,
+                        triggered_by=triggered_by,
+                        commit=commit,
+                        ragas_scores=ragas_scores,
+                        per_question=per_question,
+                        passed=passed,
+                    )
+                except Exception as db_exc:
+                    logger.error(
+                        "Failed to persist eval run to DB: %s", db_exc, exc_info=True
+                    )
+
+            # ----------------------------------------------------------------
+            # Step 6: Prometheus
+            # ----------------------------------------------------------------
+            eval_run_counter.labels(
+                eval_type="rag", status="passed" if passed else "failed"
+            ).inc()
             for metric, value in ragas_scores.items():
-                eval_metric_gauge.labels(eval_type="rag", dataset=dataset_name, metric=metric).set(
-                    value
-                )
+                eval_metric_gauge.labels(
+                    eval_type="rag", dataset=dataset_name, metric=metric
+                ).set(value)
 
             logfire.info(
                 "Evaluation complete",
                 passed=passed,
                 dataset=dataset_name,
                 metrics=ragas_scores,
+                regressions=len(regressions),
             )
 
-            return {
-                "run_id": str(run_id),
-                "dataset": dataset_name,
-                "dataset_size": len(entries),
-                "metrics": ragas_scores,
-                "thresholds": THRESHOLDS,
-                "passed": passed,
-                "per_question": per_question,
-                "organization_id": str(organization_id) if organization_id else None,
-            }
+            report = EvalReport(
+                run_id=str(run_id),
+                dataset=dataset_name,
+                dataset_size=len(entries),
+                metrics=ragas_scores,
+                thresholds=THRESHOLDS,
+                passed=passed,
+                regressions=regressions,
+                per_question=per_question,
+                category_breakdown=category_breakdown,
+                organization_id=str(org_id) if org_id else None,
+                triggered_by=triggered_by,
+                commit_hash=commit,
+            )
 
-    async def run_ragas_smoke_test(self) -> dict[str, Any]:
-        """Quick smoke test with 3 questions to verify RAGAS is working."""
+            return report
+
+    async def _persist_and_detect_regressions(
+        self,
+        *,
+        run_id: UUID,
+        org_id: UUID | None,
+        run_name: str | None,
+        dataset_name: str,
+        triggered_by: str,
+        commit: str | None,
+        ragas_scores: dict[str, float],
+        per_question: list[dict[str, Any]],
+        passed: bool,
+    ) -> list[dict[str, Any]]:
+        """Persist run + results to DB and compute regressions vs previous run."""
+        from app.repositories import evaluation_repo  # type: ignore[attr-defined]
+
+        # Load previous run metrics before creating the new one (avoid self-compare)
+        prev_metrics: dict[str, float] = {}
+        if org_id:
+            prev_run = await evaluation_repo.get_latest_run(
+                self.db, org_id, eval_type="rag"
+            )
+            if prev_run:
+                try:
+                    raw = prev_run.metrics
+                    prev_metrics = json.loads(raw) if isinstance(raw, str) else (raw or {})
+                except Exception:
+                    pass
+
+        # Create EvaluationRun record
+        run = await evaluation_repo.create_run(
+            self.db,
+            organization_id=org_id,  # type: ignore[arg-type]
+            run_name=run_name or dataset_name,
+            eval_type="rag",
+            agent_version=self.agent_version,
+            model_name=self.model_name,
+            dataset_size=len(per_question),
+            metrics=ragas_scores,
+            triggered_by=triggered_by,
+            commit_hash=commit,
+        )
+        # Override the DB-generated UUID with our local one for consistency
+        # (run was already created — we use run.id from DB)
+        db_run_id = run.id
+
+        # Create per-question EvaluationResult rows
+        for pq in per_question:
+            q_metrics = dict(pq.get("scores", {}))
+            q_metrics["category"] = pq.get("category", "unknown")
+            q_passed = all(
+                q_metrics.get(m, 0.0) >= t for m, t in THRESHOLDS.items() if m in q_metrics
+            )
+            await evaluation_repo.create_result(
+                self.db,
+                evaluation_run_id=db_run_id,
+                question=pq["question"],
+                ground_truth=pq.get("ground_truth"),
+                generated_answer=pq.get("answer"),
+                contexts=pq.get("contexts", []),
+                metrics=q_metrics,
+                passed=q_passed,
+                latency_ms=pq.get("latency_ms"),
+                token_count=pq.get("token_count"),
+            )
+
+        regressions = _detect_regressions(ragas_scores, prev_metrics)
+        return regressions
+
+    # ------------------------------------------------------------------
+    # Convenience wrappers
+    # ------------------------------------------------------------------
+
+    async def run_ragas_smoke_test(self) -> EvalReport:
+        """Quick 3-question smoke test to verify the eval pipeline works."""
         test_dataset = GOLDEN_DATASET[:3]
 
         async def dummy_answer(question: str) -> dict[str, Any]:
@@ -570,3 +933,54 @@ class EvalService:
             dataset=test_dataset,
             dataset_name="smoke_test",
         )
+
+    async def run_category_eval(
+        self,
+        category: str,
+        answer_fn: Any,
+        **kwargs: Any,
+    ) -> EvalReport:
+        """Run evaluation on a specific category subset."""
+        dataset = self.get_dataset_by_category(category)
+        if not dataset:
+            msg = f"No entries found for category: {category!r}"
+            raise ValueError(msg)
+        return await self.run_evaluation(
+            answer_fn=answer_fn,
+            dataset=dataset,
+            dataset_name=f"golden_{category}",
+            **kwargs,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Category breakdown builder
+# ---------------------------------------------------------------------------
+
+
+def _build_category_breakdown(
+    per_question: list[dict[str, Any]],
+    suite_scores: dict[str, float],
+) -> dict[str, dict[str, Any]]:
+    """Group per-question scores by category and compute averages."""
+    cats: dict[str, dict[str, list[float]]] = {}
+    for pq in per_question:
+        cat = pq.get("category", "unknown")
+        scores = pq.get("scores", {})
+        if cat not in cats:
+            cats[cat] = {}
+        for k, v in scores.items():
+            try:
+                cats[cat].setdefault(k, []).append(float(v))
+            except (TypeError, ValueError):
+                pass
+
+    breakdown: dict[str, dict[str, Any]] = {}
+    for cat, metrics_map in cats.items():
+        breakdown[cat] = {
+            k: round(sum(vs) / len(vs), 4) for k, vs in metrics_map.items()
+        }
+        breakdown[cat]["count"] = len(per_question) and sum(
+            1 for pq in per_question if pq.get("category") == cat
+        )
+    return breakdown

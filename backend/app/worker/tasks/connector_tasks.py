@@ -183,9 +183,7 @@ async def _run_refresh_expiring_tokens() -> dict[str, Any]:
     from sqlalchemy import select
     from app.db.models.connector import Connector
     from app.db.session import get_worker_db_context
-    from app.services.token_encryption import get_token_encryption_service
     
-    encryption_service = get_token_encryption_service()
     now = datetime.now(UTC)
     threshold = now + timedelta(hours=1)
     
@@ -209,13 +207,13 @@ async def _run_refresh_expiring_tokens() -> dict[str, Any]:
                 # to refresh the token using the refresh_token.
                 # Here we mock the refresh for demonstration.
                 if connector.refresh_token:
-                    # Decrypt the old refresh token to use it
-                    # decrypted_rt = encryption_service.decrypt(connector.refresh_token)
+                    # Note: connector.refresh_token is automatically decrypted when read from DB.
+                    # decrypted_rt = connector.refresh_token
                     # mock_new_at = make_oauth_call(decrypted_rt)
                     mock_new_at = "mock_new_access_token_from_refresh"
                     
-                    # Encrypt the new token before saving
-                    connector.access_token = encryption_service.encrypt(mock_new_at)
+                    # access_token is automatically encrypted when saved to DB.
+                    connector.access_token = mock_new_at
                     connector.token_expires_at = now + timedelta(days=7) # extended
                     refreshed_count += 1
                     logger.info(f"Successfully refreshed token for connector {connector.id}")
