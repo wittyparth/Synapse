@@ -13,6 +13,9 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
+import functools
+import hashlib
 import json
 import logging
 import re
@@ -34,6 +37,7 @@ from app.core.metrics import (
     agent_invocations_total as METRIC_AGENT_INVOCATIONS,
     agent_duration_seconds as METRIC_AGENT_DURATION,
     agent_token_usage_total as METRIC_AGENT_TOKENS,
+    alert_failures_total as METRIC_ALERT_FAILURES,
     conflicts_detected_total as METRIC_CONFLICTS_DETECTED,
 )
 
@@ -154,6 +158,87 @@ class ConflictAgentState(TypedDict):
     # Output
     conflict_ids: list[UUID]
     alert_sent: bool
+    # Resilience
+    iteration_count: int  # incremented at each node; guards against runaway loops
+
+
+# Max iterations safety limit — prevents infinite loops from edge-case bugs
+_MAX_ITERATIONS = 25
+
+
+def _check_iterations(state: ConflictAgentState) -> int:
+    """Increment iteration count and guard against runaway loops."""
+    it = state.get("iteration_count", 0) + 1
+    if it > _MAX_ITERATIONS:
+        raise RuntimeError(
+            f"Max iterations ({_MAX_ITERATIONS}) exceeded in "
+            f"conflict detection graph — possible runaway loop"
+        )
+    return it
+
+
+# ---------------------------------------------------------------------------
+# Slack circuit breaker — prevents repeated failures to the same webhook
+# ---------------------------------------------------------------------------
+
+
+class SlackCircuitBreaker:
+    """Redis-backed circuit breaker for Slack webhook alerts.
+
+    Opens the circuit after N consecutive failures to a webhook URL,
+    preventing further sends for a cooldown period.
+    """
+
+    _FAILURES_KEY = "circuit:slack:{hash}:failures"
+    _STATE_KEY = "circuit:slack:{hash}:state"
+
+    def __init__(self, failures: int = 3, reset_timeout: int = 300) -> None:
+        self._max_failures = failures
+        self._reset_timeout = reset_timeout
+        self._redis: Any = None
+
+    def bind_redis(self, redis_client: Any) -> None:
+        """Bind a Redis client (aioredis.Redis or compatible)."""
+        self._redis = redis_client
+
+    @staticmethod
+    def _webhook_hash(webhook_url: str) -> str:
+        return hashlib.md5(webhook_url.encode(), usedforsecurity=False).hexdigest()
+
+    async def can_send(self, webhook_url: str) -> bool:
+        if self._redis is None:
+            return True  # no Redis = no circuit breaker
+        whash = self._webhook_hash(webhook_url)
+        state = await self._redis.get(self._STATE_KEY.format(hash=whash))
+        if state == b"open":
+            logger.warning("Circuit breaker OPEN for Slack webhook %s...%s", whash[:8], whash[-4:])
+            return False
+        return True
+
+    async def record_success(self, webhook_url: str) -> None:
+        """Reset failure count on successful delivery."""
+        if self._redis is None:
+            return
+        whash = self._webhook_hash(webhook_url)
+        await self._redis.delete(self._FAILURES_KEY.format(hash=whash))
+
+    async def record_failure(self, webhook_url: str) -> None:
+        """Increment failure counter; open circuit if threshold reached."""
+        if self._redis is None:
+            return
+        whash = self._webhook_hash(webhook_url)
+        failures = await self._redis.incr(self._FAILURES_KEY.format(hash=whash))
+        if failures == 1:
+            # First failure — set TTL so counter self-resets even without success
+            await self._redis.expire(self._FAILURES_KEY.format(hash=whash), self._reset_timeout)
+        if failures >= self._max_failures:
+            await self._redis.setex(
+                self._STATE_KEY.format(hash=whash), self._reset_timeout, b"open"
+            )
+            logger.error(
+                "Circuit breaker OPEN for Slack webhook %s...%s — %d consecutive failures",
+                whash[:8], whash[-4:], failures,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -436,12 +521,53 @@ class ConflictAlertService:
         slack_webhook_fetcher: Any = None,
         email_service: Any = None,
         webhook_dispatcher: Any = None,
+        circuit_breaker: SlackCircuitBreaker | None = None,
     ) -> None:
         self.db = db_session
         self._notification = notification_service
         self._slack_fetcher = slack_webhook_fetcher
         self._email = email_service
         self._webhook = webhook_dispatcher
+        self._circuit = circuit_breaker or SlackCircuitBreaker()
+
+    async def _send_with_retry(
+        self,
+        channel: str,
+        fn: Any,
+        max_retries: int = 2,
+    ) -> Any:
+        """Execute an alert send with exponential backoff retry.
+
+        Args:
+            channel: Label for metrics/logging (slack, email, webhook).
+            fn: Async callable that performs the send.
+            max_retries: Number of retries after first attempt (default 2).
+
+        Returns:
+            The result of fn() if successful, None after exhaustion.
+        """
+        last_exc: Exception | None = None
+        for attempt in range(max_retries + 1):
+            try:
+                return await fn()
+            except Exception as e:
+                last_exc = e
+                if attempt < max_retries:
+                    wait = 2 ** attempt
+                    logger.warning(
+                        "Alert channel %s attempt %d/%d failed — retrying in %ds: %s",
+                        channel, attempt + 1, max_retries + 1, wait, e,
+                    )
+                    await asyncio.sleep(wait)
+                    continue
+                break
+
+        logger.error(
+            "Alert channel %s failed after %d attempts: %s",
+            channel, max_retries + 1, last_exc,
+        )
+        METRIC_ALERT_FAILURES.labels(channel=channel).inc()
+        return None
 
     async def send_batch(
         self,
@@ -471,15 +597,26 @@ class ConflictAlertService:
             if severity in ("high", "critical") and self._slack_fetcher:
                 webhook_url = await self._slack_fetcher(org_id)
                 if webhook_url:
-                    await self._send_slack(webhook_url, conflict_ids, severity, org_id)
-                    sent_any = True
+                    if await self._circuit.can_send(webhook_url):
+                        result = await self._send_with_retry(
+                            "slack",
+                            lambda: self._send_slack(webhook_url, conflict_ids, severity, org_id),
+                        )
+                        if result is not None:
+                            sent_any = True
+                    else:
+                        logger.info("Slack alert skipped — circuit breaker open for webhook")
         except Exception as exc:
             logger.warning("Slack alert failed: %s", exc)
 
         try:
             if severity == "critical" and self._email:
-                await self._email.send_conflict_alert(conflict_ids, org_id)
-                sent_any = True
+                result = await self._send_with_retry(
+                    "email",
+                    lambda: self._email.send_conflict_alert(conflict_ids, org_id),
+                )
+                if result is not None:
+                    sent_any = True
         except Exception as exc:
             logger.warning("Email alert failed: %s", exc)
 
@@ -562,10 +699,13 @@ class ConflictAlertService:
                 response = await client.post(webhook_url, json=payload, timeout=10.0)
                 if response.status_code != 200:
                     logger.error("Failed to send Slack alert. Status code: %d, response: %s", response.status_code, response.text)
+                    await self._circuit.record_failure(webhook_url)
                 else:
                     logger.info("Slack alert sent successfully for %d conflicts", len(conflict_ids))
+                    await self._circuit.record_success(webhook_url)
         except Exception as e:
             logger.error("HTTP error sending Slack alert: %s", e)
+            await self._circuit.record_failure(webhook_url)
 
 
 class DefaultEmailService:
@@ -759,6 +899,7 @@ class ConflictDetectionAgent:
         qdrant_client: Any = None,
         alert_service: ConflictAlertServiceProtocol | None = None,
         checkpointer: Any = None,
+        redis_client: Any = None,
     ) -> None:
         self._llm = llm
         self._conflict_service = conflict_service
@@ -795,11 +936,16 @@ class ConflictDetectionAgent:
                         logger.warning("Error fetching Slack webhook URL for org %s: %s", org_id, e)
                     return None
 
+                circuit = SlackCircuitBreaker()
+                if redis_client is not None:
+                    circuit.bind_redis(redis_client)
+
                 self._alert_service = ConflictAlertService(
                     db_session=db_session,
                     slack_webhook_fetcher=default_slack_webhook_fetcher,
                     email_service=email_service,
                     webhook_dispatcher=webhook_dispatcher,
+                    circuit_breaker=circuit,
                 )
             else:
                 self._alert_service = ConflictAlertService(
@@ -839,30 +985,35 @@ class ConflictDetectionAgent:
         a = self._alert_service
 
         async def extract_claims(state: ConflictAgentState) -> dict:
+            it = _check_iterations(state)
             with logfire.span(
                 "ConflictNode.extract_claims", content_length=len(state["new_document_content"])
             ):
                 claims = await e.extract(state["new_document_content"])
             logfire.info("Extract claims node", count=len(claims))
             return {
+                "iteration_count": it,
                 "claims": claims,
                 "messages": [{"role": "system", "content": f"Extracted {len(claims)} claims."}],
             }
 
         async def find_similar_claims(state: ConflictAgentState) -> dict:
+            it = _check_iterations(state)
             if f is None:
                 return {
+                    "iteration_count": it,
                     "messages": [
                         {
                             "role": "system",
                             "content": "Similar claim finder: skipped (not configured).",
                         }
-                    ]
+                    ],
                 }
             with logfire.span("ConflictNode.find_similar_claims", claim_count=len(state["claims"])):
                 similar = await f.find(state["claims"], state["organization_id"])
             logfire.info("Find similar claims node", count=len(similar))
             return {
+                "iteration_count": it,
                 "similar_claims": similar,
                 "messages": [
                     {"role": "system", "content": f"Found {len(similar)} similar existing claims."}
@@ -870,8 +1021,10 @@ class ConflictDetectionAgent:
             }
 
         async def detect_contradictions(state: ConflictAgentState) -> dict:
+            it = _check_iterations(state)
             if not state["similar_claims"]:
                 return {
+                    "iteration_count": it,
                     "contradictions": [],
                     "messages": [
                         {
@@ -888,6 +1041,7 @@ class ConflictDetectionAgent:
                 contradictions = await d.detect(state["claims"], state["similar_claims"])
             logfire.info("Detect contradictions node", count=len(contradictions))
             return {
+                "iteration_count": it,
                 "contradictions": contradictions,
                 "has_contradictions": len(contradictions) > 0,
                 "messages": [
@@ -899,9 +1053,11 @@ class ConflictDetectionAgent:
             }
 
         def score_severity(state: ConflictAgentState) -> dict:
+            it = _check_iterations(state)
             highest = s.score(state["contradictions"])
             requires = s.requires_human_review(highest)
             return {
+                "iteration_count": it,
                 "highest_severity": highest,
                 "requires_approval": requires,
                 "messages": [
@@ -914,6 +1070,7 @@ class ConflictDetectionAgent:
             }
 
         async def create_conflict_records(state: ConflictAgentState) -> dict:
+            it = _check_iterations(state)
             created: list[UUID] = []
             from app.schemas.conflict import ConflictCreate
 
@@ -942,6 +1099,7 @@ class ConflictDetectionAgent:
                     logger.error("Failed to create conflict record: %s", exc)
                     continue
             return {
+                "iteration_count": it,
                 "conflict_ids": created,
                 "messages": [
                     {"role": "system", "content": f"Created {len(created)} conflict records."}
@@ -949,8 +1107,12 @@ class ConflictDetectionAgent:
             }
 
         async def conflict_routing(state: ConflictAgentState) -> Command:
+            it = _check_iterations(state)
             if not state["has_contradictions"]:
-                return Command(goto=END)
+                return Command(
+                    update={"iteration_count": it},
+                    goto=END,
+                )
 
             if state["requires_approval"]:
                 # Broadcast WebSocket notification that conflict is pending approval
@@ -977,15 +1139,22 @@ class ConflictDetectionAgent:
                 approved = bool(decision)
 
                 return Command(
-                    update={"approval_decision": "approved" if approved else "denied"},
+                    update={
+                        "iteration_count": it,
+                        "approval_decision": "approved" if approved else "denied",
+                    },
                     goto="create_conflict_records" if approved else END,
                 )
 
-            return Command(goto="create_conflict_records")
+            return Command(
+                update={"iteration_count": it},
+                goto="create_conflict_records",
+            )
 
         async def send_alerts(state: ConflictAgentState) -> dict:
+            it = _check_iterations(state)
             if not state["conflict_ids"]:
-                return {"alert_sent": False}
+                return {"iteration_count": it, "alert_sent": False}
             
             # Broadcast WebSocket notification that conflict is detected (finalized)
             try:
@@ -1007,6 +1176,7 @@ class ConflictDetectionAgent:
                 severity=state["highest_severity"],
             )
             return {
+                "iteration_count": it,
                 "alert_sent": alert_sent,
                 "messages": [{"role": "system", "content": f"Alert sent: {alert_sent}"}],
             }
@@ -1080,6 +1250,7 @@ class ConflictDetectionAgent:
             "approval_decision": None,
             "conflict_ids": [],
             "alert_sent": False,
+            "iteration_count": 0,
         }
 
         config = {"configurable": {"thread_id": str(document_id)}}
@@ -1144,6 +1315,7 @@ class ConflictDetectionAgent:
             "approval_decision": None,
             "conflict_ids": [],
             "alert_sent": False,
+            "iteration_count": 0,
         }
 
         thread_id = str(uuid4())

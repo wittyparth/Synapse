@@ -109,6 +109,12 @@ conflicts_detected_total = Counter(
     labelnames=["severity"],
 )
 
+alert_failures_total = Counter(
+    "synapse_alert_failures_total",
+    "Total alert delivery failures by channel after retry exhaustion",
+    labelnames=["channel"],  # slack, email, webhook
+)
+
 # === Global counters for quick health ===
 
 knowledge_graph_entities_total = Gauge(
@@ -353,4 +359,5 @@ def register_custom_metrics() -> None:
         kg_querier_duration_seconds,
         kg_querier_cache_hit_total,
         kg_querier_cache_miss_total,
+        alert_failures_total,
     )
