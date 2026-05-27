@@ -133,7 +133,7 @@ async def approve_conflict(
     from app.core.config import settings
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     
-    conn_string = settings.DATABASE_URL_SYNC
+    conn_string = str(settings.DATABASE_URL)
     async with AsyncPostgresSaver.from_conn_string(conn_string) as checkpointer:
         model = get_chat_model_for_assistant()
         conflict_svc = ConflictService(db)
@@ -188,7 +188,7 @@ async def dismiss_conflict(
     from app.core.config import settings
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     
-    conn_string = settings.DATABASE_URL_SYNC
+    conn_string = str(settings.DATABASE_URL)
     async with AsyncPostgresSaver.from_conn_string(conn_string) as checkpointer:
         model = get_chat_model_for_assistant()
         conflict_svc = ConflictService(db)

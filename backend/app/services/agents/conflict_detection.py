@@ -381,30 +381,7 @@ class SeverityScorer:
 # ---------------------------------------------------------------------------
 
 
-def node_conflict_routing(state: ConflictAgentState) -> Command:
-    """Route: HITL for high/critical, auto-store for low/medium, END for none."""
-    if not state["has_contradictions"]:
-        return Command(goto=END)
-
-    if state["requires_approval"]:
-        decision = interrupt(
-            {
-                "type": "conflict_approval",
-                "contradictions": state["contradictions"],
-                "severity": state["highest_severity"],
-                "question": "Approve creating conflict records and sending alerts?",
-            }
-        )
-        approved = bool(decision)
-        return Command(
-            update={"approval_decision": "approved" if approved else "denied"},
-            goto="create_conflict_records" if approved else END,
-        )
-
-    return Command(goto="create_conflict_records")
-
-
-# (Remaining graph nodes are defined inline in _build_graph via closure)
+# (Graph nodes are defined inline in _build_graph via closure)
 # ---------------------------------------------------------------------------
 
 
@@ -664,6 +641,72 @@ class DefaultEmailService:
                 logger.error("Failed to send SMTP email: %s", smtp_err)
 
 
+class SmtpEmailService:
+    """Real SMTP email delivery using aiosmtplib with settings from config."""
+
+    def __init__(self, db_session: Any = None) -> None:
+        self.db = db_session
+        from app.core.config import settings as _settings
+        self._settings = _settings
+
+    async def send_conflict_alert(self, conflict_ids: list[UUID], org_id: UUID) -> None:
+        """Send a conflict alert email via real SMTP using aiosmtplib."""
+        import aiosmtplib
+        from email.mime.text import MIMEText
+        from datetime import datetime, UTC
+        from sqlalchemy import select
+
+        cfg = self._settings
+        if not cfg.SMTP_HOST:
+            logger.warning("SMTP_HOST not configured — skipping real email delivery")
+            return
+
+        body_lines = [
+            "=" * 80,
+            f"Date: {datetime.now(UTC).isoformat()}",
+            f"Organization: {org_id}",
+            f"Number of conflicts: {len(conflict_ids)}",
+            "-" * 80,
+        ]
+
+        if self.db is not None:
+            try:
+                from app.db.models.conflict import Conflict
+                stmt = select(Conflict).where(Conflict.id.in_(conflict_ids))
+                res = await self.db.execute(stmt)
+                conflicts = res.scalars().all()
+                for c in conflicts:
+                    body_lines.append(f"Conflict ID: {c.id}")
+                    body_lines.append(f"Title: {c.title or 'Unknown'}")
+                    body_lines.append(f"Description: {c.description or 'No description'}")
+                    body_lines.append(f"Excerpt A (New): {c.source_a_excerpt or ''}")
+                    body_lines.append(f"Excerpt B (Existing): {c.source_b_excerpt or ''}")
+                    body_lines.append("-" * 40)
+            except Exception as e:
+                logger.warning("Could not fetch conflict details for email: %s", e)
+
+        body_lines.append("Action Required: Please review these conflicts in the Synapse dashboard.")
+        body_lines.append("=" * 80)
+
+        msg = MIMEText("\n".join(body_lines))
+        msg["Subject"] = f"CRITICAL SEVERITY: Synapse Knowledge Graph Conflict Detected — {len(conflict_ids)} conflict(s)"
+        msg["From"] = cfg.SMTP_FROM
+        recipient = f"admin@organization-{org_id}.com"
+        msg["To"] = recipient
+
+        try:
+            async with aiosmtplib.SMTP(hostname=cfg.SMTP_HOST, port=cfg.SMTP_PORT) as smtp:
+                if cfg.SMTP_STARTTLS:
+                    await smtp.starttls()
+                if cfg.SMTP_USER:
+                    await smtp.login(cfg.SMTP_USER, cfg.SMTP_PASSWORD)
+                await smtp.send_message(msg)
+            logger.info("Email sent via SMTP to %s", recipient)
+        except Exception as e:
+            logger.error("Failed to send SMTP email to %s: %s", recipient, e)
+            raise
+
+
 # ---------------------------------------------------------------------------
 # Agent Orchestrator
 # ---------------------------------------------------------------------------
@@ -711,7 +754,7 @@ class ConflictDetectionAgent:
                 
                 webhook_service = WebhookService(db=db_session)
                 webhook_dispatcher = WebhookDispatcher(webhook_service=webhook_service)
-                email_service = DefaultEmailService(db_session=db_session)
+                email_service = SmtpEmailService(db_session=db_session)
                 
                 async def default_slack_webhook_fetcher(org_id: UUID) -> str | None:
                     from sqlalchemy import select
@@ -739,7 +782,7 @@ class ConflictDetectionAgent:
             else:
                 self._alert_service = ConflictAlertService(
                     db_session=db_session if is_mock else None,
-                    email_service=DefaultEmailService(db_session=db_session) if is_mock else None
+                    email_service=SmtpEmailService(db_session=db_session) if is_mock else None
                 )
 
         self._extractor = ClaimExtractor(llm=llm)
@@ -863,7 +906,7 @@ class ConflictDetectionAgent:
                             f"{source_b.get('subject', 'unknown')}",
                             description=contradiction.get("explanation", ""),
                             severity=contradiction.get("severity", "medium"),
-                            status="pending_approval" if state.get("requires_approval") else "open",
+                            status="open",
                             source_a_type="document",
                             source_a_id=state["new_document_id"],
                             source_a_excerpt=source_a.get("claim", ""),
@@ -894,7 +937,6 @@ class ConflictDetectionAgent:
                     payload = {
                         "organization_id": str(state["organization_id"]),
                         "new_document_id": str(state["new_document_id"]),
-                        "conflict_ids": [str(cid) for cid in state["conflict_ids"]],
                         "contradictions": state["contradictions"],
                         "severity": state["highest_severity"],
                     }
@@ -905,30 +947,19 @@ class ConflictDetectionAgent:
                 decision = interrupt(
                     {
                         "type": "conflict_approval",
-                        "conflict_ids": [str(cid) for cid in state["conflict_ids"]],
                         "contradictions": state["contradictions"],
                         "severity": state["highest_severity"],
                         "question": "Approve creating conflict records and sending alerts?",
                     }
                 )
                 approved = bool(decision)
-                
-                # Update status of conflict records
-                for cid in state["conflict_ids"]:
-                    try:
-                        await cs.update(
-                            cid, 
-                            {"status": "open" if approved else "dismissed"}
-                        )
-                    except Exception as e:
-                        logger.error("Failed to update conflict status: %s", e)
-                
+
                 return Command(
                     update={"approval_decision": "approved" if approved else "denied"},
-                    goto="send_alerts" if approved else END,
+                    goto="create_conflict_records" if approved else END,
                 )
 
-            return Command(goto="send_alerts")
+            return Command(goto="create_conflict_records")
 
         async def send_alerts(state: ConflictAgentState) -> dict:
             if not state["conflict_ids"]:
@@ -981,11 +1012,11 @@ class ConflictDetectionAgent:
         )
         graph.add_conditional_edges(
             "score_severity",
-            lambda s: "create_conflict_records",
+            lambda s: "conflict_routing",
         )
         graph.add_conditional_edges(
             "create_conflict_records",
-            lambda s: "conflict_routing",
+            lambda s: "send_alerts",
         )
         graph.add_conditional_edges(
             "send_alerts",

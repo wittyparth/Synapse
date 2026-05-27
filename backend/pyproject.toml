@@ -57,6 +57,7 @@ dependencies = [
     "ragas>=0.4.3",
     "ollama>=0.6.2",
     "sentence-transformers>=5.5.1",
+    "aiosmtplib>=3.0.2",
 ]
 
 [project.optional-dependencies]
