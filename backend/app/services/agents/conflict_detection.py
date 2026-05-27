@@ -16,9 +16,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
+from collections.abc import AsyncIterator
 from enum import StrEnum
 from typing import Annotated, Any, Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import logfire
 from langgraph.graph import END
@@ -27,6 +29,13 @@ from langgraph.types import Command, interrupt
 from typing_extensions import TypedDict
 
 logger = logging.getLogger(__name__)
+
+from app.core.metrics import (
+    agent_invocations_total as METRIC_AGENT_INVOCATIONS,
+    agent_duration_seconds as METRIC_AGENT_DURATION,
+    agent_token_usage_total as METRIC_AGENT_TOKENS,
+    conflicts_detected_total as METRIC_CONFLICTS_DETECTED,
+)
 
 # ---------------------------------------------------------------------------
 # Prompts
@@ -145,6 +154,19 @@ class ConflictAgentState(TypedDict):
     # Output
     conflict_ids: list[UUID]
     alert_sent: bool
+
+
+# ---------------------------------------------------------------------------
+# Streaming event types
+# ---------------------------------------------------------------------------
+
+
+class ConflictEvent(TypedDict):
+    """Progress event yielded by ConflictDetectionAgent.stream()."""
+
+    type: str  # node_progress, claims_extracted, contradictions_found, pending_approval, alerts_sent, done
+    node: str  # current node name
+    data: dict  # node-specific payload (counts, severity, etc.)
 
 
 # ---------------------------------------------------------------------------
@@ -1062,14 +1084,142 @@ class ConflictDetectionAgent:
 
         config = {"configurable": {"thread_id": str(document_id)}}
 
-        with logfire.span(
-            "ConflictDetectionAgent.run",
-            document_id=str(document_id),
-            content_length=len(content),
-            organization_id=str(organization_id),
-        ):
-            result = await self._graph.ainvoke(initial, config=config)
-        return result
+        METRIC_AGENT_INVOCATIONS.labels(
+            agent_type="conflict_detection", status="started"
+        ).inc()
+        start = time.monotonic()
+
+        try:
+            with logfire.span(
+                "ConflictDetectionAgent.run",
+                document_id=str(document_id),
+                content_length=len(content),
+                organization_id=str(organization_id),
+            ):
+                result = await self._graph.ainvoke(initial, config=config)
+
+            duration = time.monotonic() - start
+            METRIC_AGENT_INVOCATIONS.labels(
+                agent_type="conflict_detection", status="completed"
+            ).inc()
+            METRIC_AGENT_DURATION.labels(
+                agent_type="conflict_detection"
+            ).observe(duration)
+
+            conflict_count = len(result.get("conflict_ids", []))
+            if conflict_count > 0:
+                METRIC_CONFLICTS_DETECTED.labels(
+                    severity=result.get("highest_severity", "unknown")
+                ).inc(conflict_count)
+
+            return result
+        except Exception:
+            METRIC_AGENT_INVOCATIONS.labels(
+                agent_type="conflict_detection", status="failed"
+            ).inc()
+            raise
+
+    async def stream(
+        self,
+        document_id: UUID,
+        content: str,
+        organization_id: UUID,
+    ) -> AsyncIterator[ConflictEvent]:
+        """Run conflict detection with streaming node-level progress events.
+
+        Yields ConflictEvent dicts for each node transition, enabling
+        real-time progress updates (e.g. WebSocket push to frontend).
+        """
+        initial: ConflictAgentState = {
+            "messages": [],
+            "new_document_id": document_id,
+            "new_document_content": content,
+            "organization_id": organization_id,
+            "claims": [],
+            "similar_claims": [],
+            "contradictions": [],
+            "has_contradictions": False,
+            "highest_severity": "low",
+            "requires_approval": False,
+            "approval_decision": None,
+            "conflict_ids": [],
+            "alert_sent": False,
+        }
+
+        thread_id = str(uuid4())
+        config = {"configurable": {"thread_id": thread_id}}
+
+        METRIC_AGENT_INVOCATIONS.labels(
+            agent_type="conflict_detection", status="started"
+        ).inc()
+        start = time.monotonic()
+
+        try:
+            async for event in self._graph.astream(
+                initial, config=config, stream_mode="updates"
+            ):
+                node_name = list(event.keys())[0]
+                node_data = event[node_name]
+
+                yield ConflictEvent(
+                    type="node_progress", node=node_name, data={}
+                )
+
+                if node_name == "extract_claims":
+                    claims = node_data.get("claims", [])
+                    yield ConflictEvent(
+                        type="claims_extracted",
+                        node=node_name,
+                        data={"count": len(claims)},
+                    )
+
+                elif node_name == "detect_contradictions":
+                    contradictions = node_data.get("contradictions", [])
+                    yield ConflictEvent(
+                        type="contradictions_found",
+                        node=node_name,
+                        data={"count": len(contradictions)},
+                    )
+
+                elif node_name == "conflict_routing":
+                    decision = node_data.get("approval_decision")
+                    if decision is None:
+                        yield ConflictEvent(
+                            type="pending_approval",
+                            node=node_name,
+                            data={
+                                "severity": node_data.get("highest_severity", "low"),
+                            },
+                        )
+                    elif decision == "denied":
+                        yield ConflictEvent(
+                            type="conflict_denied",
+                            node=node_name,
+                            data={},
+                        )
+
+                elif node_name == "send_alerts":
+                    yield ConflictEvent(
+                        type="alerts_sent",
+                        node=node_name,
+                        data={"alert_sent": node_data.get("alert_sent", False)},
+                    )
+
+            yield ConflictEvent(type="done", node="__end__", data={})
+
+            duration = time.monotonic() - start
+            METRIC_AGENT_INVOCATIONS.labels(
+                agent_type="conflict_detection", status="completed"
+            ).inc()
+            METRIC_AGENT_DURATION.labels(
+                agent_type="conflict_detection"
+            ).observe(duration)
+
+        except Exception:
+            METRIC_AGENT_INVOCATIONS.labels(
+                agent_type="conflict_detection", status="failed"
+            ).inc()
+            raise
 
     @property
     def graph(self) -> Any:
