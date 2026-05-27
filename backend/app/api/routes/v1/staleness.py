@@ -9,6 +9,9 @@ from fastapi import APIRouter, Query
 
 from app.api.deps import CurrentUser, DBSession, OrgID
 from app.schemas.staleness import StalenessReviewUpdate
+from app.core.permissions import require_permission
+from app.core.exceptions import NotFoundError
+from app.repositories import staleness_repo
 
 router = APIRouter()
 
@@ -22,6 +25,7 @@ async def list_reviews(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "staleness_review", "read")
     from app.services.staleness_service import StalenessService
 
     service = StalenessService(db=db)
@@ -34,6 +38,7 @@ async def staleness_dashboard(
     user: CurrentUser,
     organization_id: OrgID = None,
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "staleness_review", "read")
     from app.services.staleness_service import StalenessService
 
     service = StalenessService(db=db)
@@ -46,6 +51,10 @@ async def get_review(
     user: CurrentUser,
     review_id: UUID,
 ) -> Any:
+    review = await staleness_repo.get_by_id(db, review_id)
+    if review is None:
+        raise NotFoundError(message="Staleness review not found")
+    await require_permission(db, user.id, review.organization_id, "staleness_review", "read")
     from app.services.staleness_service import StalenessService
 
     service = StalenessService(db=db)
@@ -59,6 +68,10 @@ async def update_review(
     review_id: UUID,
     data: StalenessReviewUpdate,
 ) -> Any:
+    review = await staleness_repo.get_by_id(db, review_id)
+    if review is None:
+        raise NotFoundError(message="Staleness review not found")
+    await require_permission(db, user.id, review.organization_id, "staleness_review", "update")
     from app.services.staleness_service import StalenessService
 
     service = StalenessService(db=db)
@@ -71,6 +84,7 @@ async def run_staleness_scan(
     user: CurrentUser,
     organization_id: OrgID = None,
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "staleness_review", "update")
     from app.services.staleness_service import StalenessService
 
     service = StalenessService(db=db)

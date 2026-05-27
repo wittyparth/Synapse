@@ -9,6 +9,9 @@ from fastapi import APIRouter, Query
 
 from app.api.deps import CurrentUser, DBSession, OrgID
 from app.schemas.analytics import OnboardingPathUpdate, OnboardingAskRequest
+from app.core.permissions import require_permission
+from app.core.exceptions import NotFoundError
+from app.repositories import analytics_repo
 
 router = APIRouter()
 
@@ -20,6 +23,7 @@ async def generate_path(
     organization_id: OrgID = None,
     role: str = Query(...),
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "onboarding", "generate")
     from app.services.onboarding_service import OnboardingService
 
     service = OnboardingService(db=db)
@@ -34,6 +38,7 @@ async def list_paths(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "onboarding", "read")
     from app.services.onboarding_service import OnboardingService
 
     service = OnboardingService(db=db)
@@ -46,6 +51,10 @@ async def get_path(
     user: CurrentUser,
     path_id: UUID,
 ) -> Any:
+    path = await analytics_repo.get_path(db, path_id)
+    if path is None:
+        raise NotFoundError(message="Onboarding path not found")
+    await require_permission(db, user.id, path.organization_id, "onboarding", "read")
     from app.services.onboarding_service import OnboardingService
 
     service = OnboardingService(db=db)
@@ -59,6 +68,10 @@ async def update_path(
     path_id: UUID,
     data: OnboardingPathUpdate,
 ) -> Any:
+    path = await analytics_repo.get_path(db, path_id)
+    if path is None:
+        raise NotFoundError(message="Onboarding path not found")
+    await require_permission(db, user.id, path.organization_id, "onboarding", "update")
     from app.services.onboarding_service import OnboardingService
 
     service = OnboardingService(db=db)
@@ -73,6 +86,7 @@ async def ask_question(
     data: OnboardingAskRequest,
     organization_id: OrgID = None,
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "onboarding", "read")
     from app.services.onboarding_service import OnboardingService
 
     service = OnboardingService(db=db)
@@ -85,6 +99,10 @@ async def get_progress(
     user: CurrentUser,
     path_id: UUID,
 ) -> Any:
+    path = await analytics_repo.get_path(db, path_id)
+    if path is None:
+        raise NotFoundError(message="Onboarding path not found")
+    await require_permission(db, user.id, path.organization_id, "onboarding", "read")
     from app.services.onboarding_service import OnboardingService
 
     service = OnboardingService(db=db)

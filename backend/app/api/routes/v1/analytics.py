@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from app.api.deps import CurrentUser, DBSession, OrgID
+from app.core.permissions import require_permission
 
 router = APIRouter()
 
@@ -17,6 +18,7 @@ async def org_dashboard(
     user: CurrentUser,
     organization_id: OrgID = None,
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "analytics", "read")
     from app.services.analytics_service import AnalyticsService
 
     service = AnalyticsService(db=db)
@@ -29,6 +31,7 @@ async def knowledge_gaps(
     user: CurrentUser,
     organization_id: OrgID = None,
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "analytics", "read")
     from app.services.analytics_service import AnalyticsService
 
     service = AnalyticsService(db=db)
@@ -43,6 +46,7 @@ async def query_logs(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "analytics", "read")
     from app.services.analytics_service import AnalyticsService
 
     service = AnalyticsService(db=db)
@@ -56,6 +60,7 @@ async def track_event(
     event_type: str,
     organization_id: OrgID = None,
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "analytics", "read")
     from app.services.analytics_service import AnalyticsService
 
     service = AnalyticsService(db=db)
@@ -68,6 +73,7 @@ async def search_insights(
     user: CurrentUser,
     organization_id: OrgID = None,
 ) -> Any:
+    await require_permission(db, user.id, organization_id, "analytics", "read")
     from app.services.analytics_service import AnalyticsService
 
     service = AnalyticsService(db=db)

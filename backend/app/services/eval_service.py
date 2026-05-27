@@ -914,6 +914,8 @@ class EvalService:
                 token_count=pq.get("token_count"),
             )
 
+        await self.db.commit()
+
         regressions = _detect_regressions(ragas_scores, prev_metrics)
         return regressions
 

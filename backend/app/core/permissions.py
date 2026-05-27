@@ -67,7 +67,7 @@ PERMISSION_MATRIX: dict[tuple[str, str], set[str]] = {
     ("organization", "delete"): {"owner"},
     
     # Analytics
-    ("analytics", "read"): {"viewer", "member", "admin", "owner"},
+    ("analytics", "read"): {"member", "admin", "owner"},
     
     # Decisions
     ("decision", "read"): {"viewer", "member", "admin", "owner"},
@@ -88,20 +88,20 @@ PERMISSION_MATRIX: dict[tuple[str, str], set[str]] = {
     ("knowledge_graph", "read"): {"viewer", "member", "admin", "owner"},
     ("knowledge_graph", "create"): {"member", "admin", "owner"},
     ("knowledge_graph", "update"): {"member", "admin", "owner"},
-    ("knowledge_graph", "merge"): {"admin", "owner"},
+    ("knowledge_graph", "merge"): {"owner"},
     
     # Onboarding
-    ("onboarding", "read"): {"viewer", "member", "admin", "owner"},
+    ("onboarding", "read"): {"member", "admin", "owner"},
     ("onboarding", "generate"): {"member", "admin", "owner"},
     ("onboarding", "update"): {"member", "admin", "owner"},
     ("onboarding", "delete"): {"admin", "owner"},
     
     # Connectors
-    ("connector", "read"): {"member", "admin", "owner"},
+    ("connector", "read"): {"viewer", "member", "admin", "owner"},
     ("connector", "create"): {"admin", "owner"},
     ("connector", "update"): {"admin", "owner"},
     ("connector", "delete"): {"admin", "owner"},
-    ("connector", "trigger_sync"): {"admin", "owner"},
+    ("connector", "trigger_sync"): {"member", "admin", "owner"},
     
     # Eval
     ("eval", "read"): {"admin", "owner"},

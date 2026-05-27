@@ -25,9 +25,12 @@ from app.api.deps import (
     MultiHopRetrieverSvc,
     OrgID,
     RetrievalSvc,
+    EmbeddingSvc,
+    VectorStoreSvc,
 )
 from app.core.exceptions import AuthorizationError, NotFoundError
 from app.core.permissions import require_permission
+from app.db.models.analytics import SearchQueryLog
 from app.schemas.search import (
     RelatedRequest,
     RelatedResponse,
@@ -40,8 +43,6 @@ from app.schemas.search import (
 )
 
 router = APIRouter()
-
-
 
 
 @router.post("/ask", response_model=SearchResponse)
@@ -57,6 +58,9 @@ async def ask_question(
 ) -> Any:
     """Submit a natural language question and get an LLM-synthesized answer with citations."""
     await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
+
+    import time
+    start_time = time.perf_counter()
 
     collection = f"org_{organization_id}_documents"
 
@@ -93,6 +97,19 @@ async def ask_question(
     synthesizer = AnswerSynthesizer(llm)
     result = await synthesizer.synthesize(body.query, documents, graph_entities)
 
+    duration_ms = int((time.perf_counter() - start_time) * 1000)
+
+    # Log the query to the database
+    log_entry = SearchQueryLog(
+        organization_id=organization_id,
+        user_id=user.id,
+        query_text=body.query,
+        result_count=len(documents),
+        response_time_ms=duration_ms,
+        has_answer=bool(result.get("answer")),
+    )
+    db.add(log_entry)
+
     return SearchResponse(
         query=body.query,
         answer=result["answer"],
@@ -126,6 +143,10 @@ async def ask_question_stream(
     Browser consumers use ``EventSource`` or ``fetch`` with ``ReadableStream``.
     """
     await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
+
+    import time
+    start_time = time.perf_counter()
+
     collection = f"org_{organization_id}_documents"
 
     match body.mode:
@@ -153,6 +174,19 @@ async def ask_question_stream(
         for e in entities
     ]
 
+    duration_ms = int((time.perf_counter() - start_time) * 1000)
+
+    # Log the query to the database
+    log_entry = SearchQueryLog(
+        organization_id=organization_id,
+        user_id=user.id,
+        query_text=body.query,
+        result_count=len(documents),
+        response_time_ms=duration_ms,
+        has_answer=True,
+    )
+    db.add(log_entry)
+
     from app.services.query_reasoning import AnswerSynthesizer
 
     synthesizer = AnswerSynthesizer(llm)
@@ -170,19 +204,42 @@ async def ask_question_stream(
 async def search_suggestions(
     db: DBSession,
     user: CurrentUser,
+    embedder: EmbeddingSvc,
+    vector_store: VectorStoreSvc,
     q: str = Query(..., min_length=1),
     organization_id: OrgID = None,
 ) -> Any:
-    """Get query autocomplete suggestions from entity names."""
+    """Get query autocomplete suggestions from entity names and document filenames using semantic + keyword lookup."""
     await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
 
+    suggestions = []
+
+    # 1. Semantic suggestions via Qdrant entities collection
+    collection_name = f"org_{organization_id}_entities"
+    try:
+        query_vector = embedder.embed_query(q)
+        results = await vector_store.client.search(
+            collection_name=collection_name,
+            query_vector=query_vector,
+            limit=10,
+        )
+        for hit in results:
+            name = hit.payload.get("name")
+            if name and name not in suggestions:
+                suggestions.append(name)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning("Semantic suggest failed: %s", e)
+
+    # 2. Database Keyword Fallback
     from app.repositories import entity_repo
 
     entities, _ = await entity_repo.search_entities(
         db, organization_id, query=q, limit=10
     )
-
-    suggestions = [e.name for e in entities if e.name]
+    for e in entities:
+        if e.name and e.name not in suggestions:
+            suggestions.append(e.name)
 
     from app.db.models.rag_document import RAGDocument
 
@@ -203,9 +260,11 @@ async def related_documents(
     user: CurrentUser,
     body: RelatedRequest,
     retrieval: RetrievalSvc,
+    embedder: EmbeddingSvc,
+    vector_store: VectorStoreSvc,
     organization_id: OrgID = None,
 ) -> Any:
-    """Find documents related to a given document using semantic similarity."""
+    """Find documents related to a given document using semantic similarity + graph context."""
     await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
 
     from app.db.models.rag_document import RAGDocument
@@ -213,25 +272,194 @@ async def related_documents(
     doc = await db.get(RAGDocument, body.document_id)
     if not doc:
         raise NotFoundError(f"Document {body.document_id} not found")
-    query_text = doc.filename
 
     collection = f"org_{organization_id}_documents"
+    doc_id_str = str(body.document_id)
 
-    results = await retrieval.retrieve(
-        query=query_text,
-        collection_name=collection,
-        limit=body.limit + 1,
+    # 1. Fetch source document chunks vectors from Qdrant
+    records = []
+    try:
+        from qdrant_client.models import Filter, FieldCondition, MatchValue
+        records, _ = await vector_store.client.scroll(
+            collection_name=collection,
+            scroll_filter=Filter(
+                must=[FieldCondition(key="parent_doc_id", match=MatchValue(value=doc_id_str))]
+            ),
+            limit=20,
+            with_vectors=True,
+            with_payload=True,
+        )
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning("Failed to scroll target document chunks: %s", e)
+
+    # Calculate average vector
+    query_vector = None
+    if records:
+        vectors_list = []
+        for r in records:
+            if r.vector:
+                if isinstance(r.vector, dict) and "dense" in r.vector:
+                    vectors_list.append(r.vector["dense"])
+                elif isinstance(r.vector, list):
+                    vectors_list.append(r.vector)
+        if vectors_list:
+            vec_len = len(vectors_list[0])
+            avg_vec = [0.0] * vec_len
+            for vec in vectors_list:
+                for i in range(vec_len):
+                    avg_vec[i] += vec[i]
+            num_vecs = len(vectors_list)
+            query_vector = [val / num_vecs for val in avg_vec]
+
+    if query_vector is None:
+        # Fall back to embedding the document filename
+        query_vector = embedder.embed_query(doc.filename)
+
+    # 2. Run vector similarity search on documents in Qdrant (excluding source doc)
+    search_results = []
+    try:
+        from qdrant_client.models import Filter, FieldCondition, MatchValue
+        search_filter = Filter(
+            must_not=[FieldCondition(key="parent_doc_id", match=MatchValue(value=doc_id_str))]
+        )
+        search_results = await vector_store.client.search(
+            collection_name=collection,
+            query_vector=query_vector,
+            query_filter=search_filter,
+            limit=body.limit * 2,
+        )
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning("Semantic search for related docs failed: %s", e)
+
+    # 3. Query Knowledge Graph traversal context (discover doc connections via entities/relations)
+    from app.db.models.entity import GraphEntity
+    from app.db.models.relationship import GraphRelationship
+    from sqlalchemy import or_
+
+    entities_stmt = select(GraphEntity).where(
+        GraphEntity.organization_id == organization_id,
+        GraphEntity.is_current.is_(True),
+        GraphEntity.source_document_ids.like(f'%"{doc_id_str}"%')
     )
+    entities_res = await db.execute(entities_stmt)
+    doc_entities = list(entities_res.scalars().all())
+
+    relationships_stmt = select(GraphRelationship).where(
+        GraphRelationship.organization_id == organization_id,
+        GraphRelationship.is_current.is_(True),
+        GraphRelationship.source_document_ids.like(f'%"{doc_id_str}"%')
+    )
+    relationships_res = await db.execute(relationships_stmt)
+    doc_relationships = list(relationships_res.scalars().all())
+
+    ent_ids = [e.id for e in doc_entities]
+    connected_relationships = []
+    if ent_ids:
+        conn_stmt = select(GraphRelationship).where(
+            GraphRelationship.organization_id == organization_id,
+            GraphRelationship.is_current.is_(True),
+            or_(
+                GraphRelationship.source_entity_id.in_(ent_ids),
+                GraphRelationship.target_entity_id.in_(ent_ids)
+            )
+        )
+        conn_res = await db.execute(conn_stmt)
+        connected_relationships = list(conn_res.scalars().all())
+
+    related_doc_counts: dict[str, int] = {}
+    
+    def add_docs(doc_ids_json: Any) -> None:
+        if not doc_ids_json:
+            return
+        try:
+            if isinstance(doc_ids_json, list):
+                ids = doc_ids_json
+            else:
+                ids = json.loads(doc_ids_json)
+            if isinstance(ids, list):
+                for d_id in ids:
+                    if d_id and d_id != doc_id_str:
+                        related_doc_counts[d_id] = related_doc_counts.get(d_id, 0) + 1
+        except Exception:
+            pass
+
+    for ent in doc_entities:
+        add_docs(ent.source_document_ids)
+    for rel in doc_relationships:
+        add_docs(rel.source_document_ids)
+    for rel in connected_relationships:
+        add_docs(rel.source_document_ids)
+
+    graph_related_docs = []
+    if related_doc_counts:
+        top_doc_ids = []
+        for d_id_str in related_doc_counts.keys():
+            try:
+                top_doc_ids.append(UUID(d_id_str))
+            except ValueError:
+                continue
+        if top_doc_ids:
+            stmt = select(RAGDocument).where(RAGDocument.id.in_(top_doc_ids))
+            res = await db.execute(stmt)
+            graph_related_docs = list(res.scalars().all())
+
+    # 4. Fuse Qdrant + KG traversal results
+    combined_items = {}
+
+    for idx, r in enumerate(search_results):
+        # Extract fields robustly from either raw ScoredPoint (via payload) or model attributes
+        if hasattr(r, "payload") and r.payload is not None:
+            d_id = r.payload.get("parent_doc_id")
+            score = getattr(r, "score", 0.5)
+            content = r.payload.get("content") or r.payload.get("page_content") or ""
+            metadata = r.payload.get("metadata") or {}
+            title = metadata.get("title") or metadata.get("filename") or r.payload.get("name") or "Untitled"
+        else:
+            d_id = getattr(r, "parent_doc_id", None)
+            score = getattr(r, "score", 0.5)
+            content = getattr(r, "content", "") or ""
+            metadata = getattr(r, "metadata", {}) or {}
+            title = metadata.get("title") or metadata.get("filename") or "Untitled"
+
+        if d_id and d_id != doc_id_str:
+            excerpt = content[:200] if content else ""
+            combined_items[d_id] = {
+                "id": d_id,
+                "title": title,
+                "score": score,
+                "excerpt": excerpt,
+                "graph_count": 0
+            }
+
+    for doc_obj in graph_related_docs:
+        d_id = str(doc_obj.id)
+        g_count = related_doc_counts.get(d_id, 0)
+        graph_boost = min(0.3, g_count * 0.05)
+
+        if d_id in combined_items:
+            combined_items[d_id]["score"] += graph_boost
+            combined_items[d_id]["graph_count"] = g_count
+        else:
+            combined_items[d_id] = {
+                "id": d_id,
+                "title": doc_obj.filename,
+                "score": 0.5 + graph_boost,
+                "excerpt": f"Connected via {g_count} entity relationships in Knowledge Graph." if g_count > 1 else "Connected via Knowledge Graph relationship.",
+                "graph_count": g_count
+            }
+
+    sorted_items = sorted(combined_items.values(), key=lambda x: x["score"], reverse=True)
 
     items = [
         RelatedItem(
-            id=r.parent_doc_id or "",
-            title=r.metadata.get("title") or r.metadata.get("filename", "Untitled"),
-            score=r.score,
-            excerpt=r.content[:200] if r.content else "",
+            id=x["id"],
+            title=x["title"],
+            score=x["score"],
+            excerpt=x["excerpt"],
         )
-        for r in results
-        if r.parent_doc_id != str(body.document_id)
+        for x in sorted_items
     ]
 
     return RelatedResponse(items=items[:body.limit], total=len(items))

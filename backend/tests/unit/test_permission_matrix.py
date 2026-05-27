@@ -8,12 +8,13 @@ from app.core.permissions import has_permission, require_permission, get_user_or
     "role, resource, action, expected",
     [
         # Viewer tests
-        ("viewer", "analytics", "read", True),
+        ("viewer", "analytics", "read", False),
         ("viewer", "decision", "read", True),
         ("viewer", "decision", "create", False),
         ("viewer", "conflict", "read", True),
         ("viewer", "conflict", "resolve", False),
-        ("viewer", "connector", "read", False),
+        ("viewer", "connector", "read", True),
+        ("viewer", "onboarding", "read", False),
         
         # Member tests
         ("member", "decision", "create", True),
