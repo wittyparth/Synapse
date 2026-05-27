@@ -232,6 +232,38 @@ kg_resolver_accuracy_gauge = Gauge(
     labelnames=["resolution_method"],
 )
 
+# === KG Builder Metrics (Phase 4) ===
+
+kg_builder_step_duration_seconds = Histogram(
+    "synapse_kg_builder_step_duration_seconds",
+    "Per-step duration in the KG builder pipeline",
+    labelnames=["step"],
+    buckets=(0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, float("inf")),
+)
+
+kg_builder_extractions_total = Counter(
+    "synapse_kg_builder_extractions_total",
+    "Total extractions by status (success/partial)",
+    labelnames=["status"],
+)
+
+kg_builder_entities_stored_total = Counter(
+    "synapse_kg_builder_entities_stored_total",
+    "Total entities stored by action (created/merged/aliased)",
+    labelnames=["action"],
+)
+
+kg_builder_skipped_unchanged_total = Counter(
+    "synapse_kg_builder_skipped_unchanged_total",
+    "Total documents skipped due to unchanged content",
+)
+
+kg_builder_duration_seconds = Histogram(
+    "synapse_kg_builder_duration_seconds",
+    "Full KG builder pipeline duration per document",
+    buckets=(1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, float("inf")),
+)
+
 # === Cost Tracking ===
 rag_query_cost_total = Counter(
     "synapse_rag_query_cost_total",
@@ -284,4 +316,9 @@ def register_custom_metrics() -> None:
         kg_resolver_cache_miss_total,
         kg_resolver_confidence_gauge,
         kg_resolver_accuracy_gauge,
+        kg_builder_step_duration_seconds,
+        kg_builder_extractions_total,
+        kg_builder_entities_stored_total,
+        kg_builder_skipped_unchanged_total,
+        kg_builder_duration_seconds,
     )

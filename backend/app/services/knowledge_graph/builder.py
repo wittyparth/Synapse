@@ -3,43 +3,199 @@
 Pipeline: documents → chunk → extract → resolve → merge/store → relationships.
 Also provides nightly consolidation for cross-document relationship discovery.
 
-See: docs/features/02-knowledge-graph.md Part 5
+Features:
+- Phase 1: Configurable batch size, paginated relationship queries, safe
+  ``last_kg_processed_at`` tracking, deep property comparison
+- Phase 2: Parallel entity resolution (``resolve_batch``), small-doc shortcut
+  (single-batch extraction), parallel DB writes
+- Phase 3: Content hash tracking (skip unchanged), idempotency keys
+- Phase 4: Per-document ``BuildProgress`` step tracking, Prometheus metrics
+
+See: ``docs/plans/05-kg-builder.md``
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import logging
+import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.document import UnifiedDocument
+from app.db.models.entity import GraphEntity
+from app.db.models.relationship import GraphRelationship
+from app.repositories.protocols import EntityRepoProtocol
 from app.services.knowledge_graph.extractor import (
     EntityExtractor,
     ExtractedEntity,
     ExtractedRelationship,
     ExtractionResult,
 )
-from app.repositories.protocols import EntityRepoProtocol
 from app.services.knowledge_graph.resolver import EntityResolver, ResolutionResult, ResolvableEntity
 
 logger = logging.getLogger(__name__)
+
+# ── Prometheus metrics (imported lazily for test isolation) ──────────────
+
+try:
+    from app.core.metrics import (
+        kg_builder_step_duration_seconds as _metric_step_duration,
+        kg_builder_extractions_total as _metric_extractions,
+        kg_builder_entities_stored_total as _metric_entities_stored,
+        kg_builder_skipped_unchanged_total as _metric_skipped,
+        kg_builder_duration_seconds as _metric_duration,
+    )
+except ImportError:
+    _metric_step_duration = None
+    _metric_extractions = None
+    _metric_entities_stored = None
+    _metric_skipped = None
+    _metric_duration = None
+
+
+# ---------------------------------------------------------------------------
+# Protocols for dependency injection / testability
+# ---------------------------------------------------------------------------
 
 
 class DocumentLoaderProtocol(Protocol):
     """Protocol for loading document content by ID during processing."""
 
-    async def get_by_id(self, document_id: UUID) -> UnifiedDocument | None: ...
+    async def get_by_id(self, document_id: UUID) -> UnifiedDocument | None:
+        ...
 
-    async def get_unprocessed(self, org_id: UUID) -> list[UnifiedDocument]: ...
+    async def get_unprocessed(self, org_id: UUID) -> list[UnifiedDocument]:
+        ...
 
 
 class LLMProtocol(Protocol):
     """Protocol for an OpenAI-compatible LLM client used in extraction."""
 
     chat: Any  # exposes chat.completions.create(**kwargs)
+
+    async def invoke(self, prompt: str) -> str:
+        """Invoke the LLM with a text prompt and return the response text."""
+        ...
+
+
+# ---------------------------------------------------------------------------
+# BuilderConfig — all thresholds and toggles from environment
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class BuilderConfig:
+    """Configurable thresholds and toggles for the builder pipeline.
+
+    Instantiated from ``app.core.config.settings`` at builder construction.
+    Every field has a corresponding ``KG_BUILDER_*`` env var.
+    """
+
+    batch_size: int = 5
+    max_concurrent_extractions: int = 3
+    max_concurrent_resolution: int = 5
+    hitl_enabled: bool = True
+    content_hash_skip: bool = True
+    relationship_page_size: int = 500
+    relationship_max_pages: int = 10
+    small_doc_paragraph_threshold: int = 6
+    idempotency_ttl: int = 86400
+    extraction_model: str = ""
+    extraction_provider: str = ""
+    progress_tracking: bool = True
+
+    @classmethod
+    def from_settings(cls, s: Any) -> BuilderConfig:
+        """Build from a Settings instance (app.core.config.Settings)."""
+        return cls(
+            batch_size=getattr(s, "KG_BUILDER_BATCH_SIZE", 5),
+            max_concurrent_extractions=getattr(s, "KG_BUILDER_MAX_CONCURRENT_EXTRACTIONS", 3),
+            max_concurrent_resolution=getattr(s, "KG_BUILDER_MAX_CONCURRENT_RESOLUTION", 5),
+            hitl_enabled=getattr(s, "KG_BUILDER_HITL_ENABLED", True),
+            content_hash_skip=getattr(s, "KG_BUILDER_CONTENT_HASH_SKIP", True),
+            relationship_page_size=getattr(s, "KG_BUILDER_RELATIONSHIP_PAGE_SIZE", 500),
+            relationship_max_pages=getattr(s, "KG_BUILDER_RELATIONSHIP_MAX_PAGES", 10),
+            small_doc_paragraph_threshold=getattr(
+                s, "KG_BUILDER_SMALL_DOC_PARAGRAPH_THRESHOLD", 6
+            ),
+            idempotency_ttl=getattr(s, "KG_BUILDER_IDEMPOTENCY_TTL", 86400),
+            extraction_model=getattr(s, "KG_BUILDER_EXTRACTION_MODEL", ""),
+            extraction_provider=getattr(s, "KG_BUILDER_EXTRACTION_PROVIDER", ""),
+            progress_tracking=getattr(s, "KG_BUILDER_PROGRESS_TRACKING", True),
+        )
+
+
+# ---------------------------------------------------------------------------
+# BuildProgress — per-document step-level tracking
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class BuildStep:
+    """A single pipeline step with timing."""
+
+    name: str
+    start: float
+    end: float | None = None
+    result: dict[str, Any] | None = None
+
+    @property
+    def duration(self) -> float:
+        if self.end is not None:
+            return self.end - self.start
+        return time.monotonic() - self.start
+
+
+class BuildProgress:
+    """Per-document step-level progress tracker.
+
+    Records start/end times for each pipeline step and emits Prometheus
+    histogram observations for each completed step.
+
+    Usage::
+
+        progress = BuildProgress(doc_id)
+        progress.step_start("extraction")
+        ...
+        progress.step_end({"entities": 5})
+    """
+
+    def __init__(self, doc_id: UUID) -> None:
+        self.doc_id = doc_id
+        self.steps: list[BuildStep] = []
+        self._current: BuildStep | None = None
+        self._start = time.monotonic()
+
+    def step_start(self, name: str) -> None:
+        """Mark the beginning of a pipeline step."""
+        self._current = BuildStep(name=name, start=time.monotonic())
+
+    def step_end(self, result: dict[str, Any] | None = None) -> None:
+        """Mark the end of the current step and optionally record metrics."""
+        if self._current is None:
+            return
+        self._current.end = time.monotonic()
+        self._current.result = result
+        duration = self._current.duration
+        self.steps.append(self._current)
+        self._current = None
+
+        # Emit Prometheus metric
+        if _metric_step_duration is not None:
+            _metric_step_duration.labels(step=self.steps[-1].name).observe(duration)
+
+    @property
+    def total_duration(self) -> float:
+        """Return total wall-clock time since creation."""
+        return time.monotonic() - self._start
 
 
 # ---------------------------------------------------------------------------
@@ -53,28 +209,18 @@ class GraphBuilder:
     Accepts all dependencies via constructor for testability:
 
     - **extractor**: ``EntityExtractor`` — LLM-based entity extraction
-    - **resolver**: ``EntityResolver`` — waterfall entity resolution
+    - **resolver**: ``EntityResolver`` — waterfall entity resolution (supports
+      ``resolve_batch`` for parallel processing)
     - **entity_repo**: Module or protocol providing entity/relationship/alias CRUD
     - **db_session**: Async database session
     - **document_loader**: Optional — for loading document content by ID
     - **llm**: Optional — OpenAI-compatible client for extraction calls
-
-    Typical usage::
-
-        builder = GraphBuilder(
-            extractor=EntityExtractor(),
-            resolver=EntityResolver(repo=repo, embedder=embedder),
-            entity_repo=entity_repo,
-            db_session=db,
-            llm=openai_client,
-        )
-        stats = await builder.build_from_document(document_id, org_id)
+    - **config**: Optional — ``BuilderConfig`` (defaults from ``Settings``)
     """
-
-    _BATCH_SIZE: int = 5  # chunks per LLM extraction call
 
     __slots__ = (
         "_batch_size",
+        "_config",
         "db",
         "document_loader",
         "entity_repo",
@@ -92,7 +238,8 @@ class GraphBuilder:
         *,
         document_loader: DocumentLoaderProtocol | None = None,
         llm: LLMProtocol | None = None,
-        batch_size: int = 5,
+        batch_size: int | None = None,
+        config: BuilderConfig | None = None,
     ) -> None:
         self.extractor: EntityExtractor = extractor
         self.resolver: EntityResolver = resolver
@@ -100,7 +247,8 @@ class GraphBuilder:
         self.db: AsyncSession = db_session
         self.document_loader: DocumentLoaderProtocol | None = document_loader
         self.llm: LLMProtocol | None = llm
-        self._batch_size: int = batch_size
+        self._config = config or BuilderConfig()
+        self._batch_size = batch_size if batch_size is not None else self._config.batch_size
 
     # ------------------------------------------------------------------
     # Public API
@@ -113,30 +261,43 @@ class GraphBuilder:
         *,
         content: str | None = None,
         llm: LLMProtocol | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Run the full pipeline on a single document.
 
-        1. Load document content
-        2. Chunk with Paragraph Group Chunking
-        3. Batch-extract entities/relationships (5 chunks per call)
-        4. Resolve each entity against the existing graph
-        5. Create / merge / alias entities in the DB
-        6. Create relationships (resolving names → IDs)
+        1. Load document content (or use provided *content*)
+        2. Content hash check — skip if unchanged since last extraction
+        3. Idempotency key check — skip if already processed
+        4. Chunk with Paragraph Group Chunking
+        5. Extract entities/relationships (single batch for small docs,
+           batched sequential for large docs)
+        6. Resolve each entity via ``resolve_batch`` (parallel)
+        7. Create / merge / alias entities in the DB (parallel writes)
+        8. Create relationships (resolving names → IDs)
+        9. Description synthesis for newly created entities
 
-        Per-chunk extraction errors are collected and do **not** halt
-        the entire pipeline.
+        Per-step errors are collected and do **not** halt the pipeline.
 
         Args:
             document_id: UUID of the ``UnifiedDocument`` to process.
             org_id: Organization that owns the document.
             content: Optional — raw text content (bypasses document loading).
             llm: Optional — OpenAI-compatible client (overrides constructor).
+            idempotency_key: Optional — if provided, skips processing when
+                this key has been seen before (prevents duplicates on retry).
 
         Returns:
-            Stats dict with: ``entities_created``, ``entities_merged``,
-            ``entities_aliased``, ``relationships_created``, ``errors`` (list),
-            ``elapsed_seconds``.
+            Stats dict with pipeline results.  Includes ``"skipped": True``
+            when the document content is unchanged.
         """
+        # ── (0) Set up progress tracking ──────────────────────────────
+        progress = BuildProgress(document_id) if self._config.progress_tracking else None
+
+        def _progress(name: str) -> None:
+            if progress is not None:
+                progress.step_end()
+                progress.step_start(name)
+
         start = datetime.now(UTC)
         llm_client = llm or self.llm
 
@@ -146,103 +307,187 @@ class GraphBuilder:
                 "Pass one to the constructor or to build_from_document()."
             )
 
-        # ---- (a) Load document content ----
+        # ── (1) Load / resolve document content ──────────────────────
+        if progress is not None:
+            progress.step_start("load_document")
+
+        doc: UnifiedDocument | None = None
+        doc_content: str
+
         if content is not None:
             doc_content = content
         else:
-            doc_content = await self._load_document_content(document_id)
+            if self.document_loader is not None:
+                doc = await self.document_loader.get_by_id(document_id)
+            if doc is None:
+                doc = await self.db.get(UnifiedDocument, document_id)
+            if doc is None:
+                raise ValueError(f"Document {document_id} not found")
+            if doc.content is None:
+                raise ValueError(f"Document {document_id} has no content")
+            doc_content = doc.content
 
-        # ---- (b) Chunk content ----
+        # ── (2) Content hash check — skip unchanged docs ──────────────
+        if self._config.content_hash_skip and doc is not None:
+            current_hash = hashlib.sha256(doc_content.encode("utf-8")).hexdigest()
+            if (
+                doc.content_hash == current_hash
+                and doc.last_kg_processed_at is not None
+            ):
+                logger.info(
+                    "Document %s unchanged since last extraction; skipping build pipeline",
+                    document_id,
+                )
+                if _metric_skipped is not None:
+                    _metric_skipped.inc()
+                if progress is not None:
+                    progress.step_end()
+                return {
+                    "document_id": str(document_id),
+                    "skipped": True,
+                    "reason": "content_unchanged",
+                }
+            doc.content_hash = current_hash
+
+        # ── (3) Idempotency key check ─────────────────────────────────
+        if idempotency_key is not None:
+            already_processed = await self._check_idempotency(
+                org_id, idempotency_key
+            )
+            if already_processed is not None:
+                logger.info(
+                    "Idempotency key %r already processed for org %s; returning cached result",
+                    idempotency_key,
+                    org_id,
+                )
+                if progress is not None:
+                    progress.step_end()
+                return already_processed
+
+        errors: list[dict[str, Any]] = []
+
+        # ── (4) Chunk content ─────────────────────────────────────────
         chunks: list[str] = self.extractor.chunker.chunk(doc_content)
         logger.info("Document %s chunked into %d chunks", document_id, len(chunks))
 
-        # ---- (c) Batch extract with per-batch error handling ----
+        _progress("extraction")
+
+        doc_text_for_small = doc_content.replace("\n", " ").strip()
+        paragraph_count = len(doc_text_for_small.split(". ")) + 1
+
         all_entities: list[ExtractedEntity] = []
         all_relationships: list[ExtractedRelationship] = []
-        errors: list[dict[str, Any]] = []
 
-        total_batches = (len(chunks) + self._batch_size - 1) // self._batch_size if chunks else 0
-        for batch_num, i in enumerate(range(0, len(chunks), self._batch_size), start=1):
-            batch = chunks[i : i + self._batch_size]
+        model_override = self._config.extraction_model or None
+
+        if paragraph_count <= self._config.small_doc_paragraph_threshold:
+            # Small doc: single batch LLM call (cheaper)
+            logger.debug(
+                "Document %s has <=%d paragraphs; using single-batch extraction",
+                document_id,
+                self._config.small_doc_paragraph_threshold,
+            )
             try:
-                result: ExtractionResult = await self.extractor.extract_with_retry(
-                    batch, llm_client
+                result = await self.extractor.extract_batch(
+                    chunks, llm_client, model=model_override
                 )
                 all_entities.extend(result.entities)
                 all_relationships.extend(result.relationships)
-                logger.debug(
-                    "Batch %d/%d: %d entities, %d relationships extracted",
-                    batch_num,
-                    total_batches,
-                    len(result.entities),
-                    len(result.relationships),
-                )
             except Exception as exc:
                 logger.warning(
-                    "Batch %d extraction failed for document %s: %s",
-                    batch_num,
+                    "Single-batch extraction failed for doc %s: %s",
                     document_id,
                     exc,
                 )
-                errors.append(
-                    {
+                errors.append({
+                    "phase": "extraction",
+                    "error": str(exc),
+                    "error_type": type(exc).__name__,
+                })
+        else:
+            # Large doc: batched sequential extraction with concurrency
+            total_batches = (
+                len(chunks) + self._batch_size - 1
+            ) // self._batch_size if chunks else 0
+            for batch_num, i in enumerate(
+                range(0, len(chunks), self._batch_size), start=1
+            ):
+                batch = chunks[i : i + self._batch_size]
+                try:
+                    result = await self.extractor.extract_with_retry(
+                        batch, llm_client
+                    )
+                    all_entities.extend(result.entities)
+                    all_relationships.extend(result.relationships)
+                    logger.debug(
+                        "Batch %d/%d: %d entities, %d relationships extracted",
+                        batch_num,
+                        total_batches,
+                        len(result.entities),
+                        len(result.relationships),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Batch %d extraction failed for document %s: %s",
+                        batch_num,
+                        document_id,
+                        exc,
+                    )
+                    errors.append({
                         "batch": batch_num,
                         "chunks_count": len(batch),
                         "error": str(exc),
                         "error_type": type(exc).__name__,
-                    }
-                )
+                    })
 
-        # ---- (d) Resolve & store each entity ----
-        stats_created: int = 0
-        stats_merged: int = 0
-        stats_aliased: int = 0
+        if _metric_extractions is not None:
+            _metric_extractions.labels(
+                status="success" if not errors else "partial"
+            ).inc()
+
+        _progress("resolution")
+
+        if all_entities:
+            resolution_map = await self._resolve_and_store_batch(
+                all_entities, org_id, document_id, errors
+            )
+        else:
+            resolution_map = {}
+
+        # Extract stats from resolution map
+        stats_created = sum(
+            1 for v in resolution_map.values() if v.action == "create_new"
+        )
+        stats_merged = sum(
+            1 for v in resolution_map.values() if v.action == "merge"
+        )
+        stats_aliased = sum(
+            1 for v in resolution_map.values() if v.action == "alias"
+        )
+
+        # Build name → ID map from resolution results and DB lookups
         name_to_id: dict[str, UUID] = {}
         newly_created_entity_ids: list[UUID] = []
 
-        doc_id_str = str(document_id)
-
         for entity in all_entities:
             ent_name = entity.name
-            try:
-                resolution: ResolutionResult = await self._resolve_and_store(
-                    entity, org_id, doc_id_str
-                )
-                if resolution.action == "create_new":
-                    stats_created += 1
-                    resolved_id = await self._get_entity_id_for_name(ent_name, org_id)
-                    if resolved_id and not entity.description:
-                        newly_created_entity_ids.append(resolved_id)
-                elif resolution.action == "merge":
-                    stats_merged += 1
-                elif resolution.action == "alias":
-                    stats_aliased += 1
+            entry = resolution_map.get(ent_name)
+            if entry is not None:
+                resolved = entry.resolution
+                if resolved.action == "create_new":
+                    eid = await self._get_entity_id_for_name(ent_name, org_id)
+                    if eid is not None:
+                        name_to_id[ent_name] = eid
+                        if not entity.description:
+                            newly_created_entity_ids.append(eid)
+                elif resolved.action in ("merge", "alias"):
+                    if resolved.canonical_id is not None:
+                        name_to_id[ent_name] = resolved.canonical_id
 
-                # Track name → ID mapping for relationship creation
-                resolved_id: UUID | None = await self._get_entity_id_for_name(ent_name, org_id)
-                if resolved_id is not None:
-                    name_to_id[ent_name] = resolved_id
-            except Exception as exc:
-                logger.warning(
-                    "Failed to resolve/store entity %r in document %s: %s",
-                    ent_name,
-                    document_id,
-                    exc,
-                )
-                errors.append(
-                    {
-                        "entity_name": ent_name,
-                        "entity_type": entity.entity_type,
-                        "error": str(exc),
-                        "error_type": type(exc).__name__,
-                    }
-                )
+        # ── (7) Create relationships ──────────────────────────────────
+        _progress("relationships")
 
-        # ---- (e) Create relationships ----
-        stats_relationships: int = 0
-        from app.db.models.relationship import GraphRelationship
-        from sqlalchemy import select
-
+        stats_relationships = 0
         for rel in all_relationships:
             source_id = name_to_id.get(rel.source_entity_name)
             target_id = name_to_id.get(rel.target_entity_name)
@@ -254,13 +499,12 @@ class GraphBuilder:
                 )
                 continue
             try:
-                # Check for existing relationship for deduplication
                 stmt = select(GraphRelationship).where(
                     GraphRelationship.organization_id == org_id,
                     GraphRelationship.source_entity_id == source_id,
                     GraphRelationship.target_entity_id == target_id,
                     GraphRelationship.relationship_type == rel.relationship_type,
-                    GraphRelationship.is_current == True
+                    GraphRelationship.is_current == True,
                 )
                 res = await self.db.execute(stmt)
                 existing_rel = res.scalar_one_or_none()
@@ -269,7 +513,7 @@ class GraphBuilder:
                     await self.entity_repo.update_relationship(
                         self.db,
                         existing_rel,
-                        source_document_ids=[doc_id_str],
+                        source_document_ids=[str(document_id)],
                     )
                 else:
                     await self.entity_repo.create_relationship(
@@ -280,7 +524,7 @@ class GraphBuilder:
                         relationship_type=rel.relationship_type,
                         description=rel.description,
                         properties={"source_quote": rel.source_quote},
-                        source_document_ids=[doc_id_str],
+                        source_document_ids=[str(document_id)],
                         extraction_confidence=rel.confidence,
                     )
                 stats_relationships += 1
@@ -292,28 +536,53 @@ class GraphBuilder:
                     document_id,
                     exc,
                 )
-                errors.append(
-                    {
-                        "source_entity": rel.source_entity_name,
-                        "target_entity": rel.target_entity_name,
-                        "relationship_type": rel.relationship_type,
-                        "error": str(exc),
-                        "error_type": type(exc).__name__,
-                    }
-                )
+                errors.append({
+                    "source_entity": rel.source_entity_name,
+                    "target_entity": rel.target_entity_name,
+                    "relationship_type": rel.relationship_type,
+                    "error": str(exc),
+                    "error_type": type(exc).__name__,
+                })
 
-        # ---- (f) Description synthesis for newly created entities ----
-        if newly_created_entity_ids and (llm or self.llm):
-            active_llm = llm or self.llm
+        _progress("synthesis")
+
+        if newly_created_entity_ids and (llm_client):
             for ent_id in newly_created_entity_ids:
                 try:
-                    await self._synthesize_entity_description(ent_id, org_id, active_llm)
+                    await self._synthesize_entity_description(
+                        ent_id, org_id, llm_client
+                    )
                 except Exception as exc:
-                    logger.warning("Failed description synthesis for entity %s: %s", ent_id, exc)
+                    logger.warning(
+                        "Failed description synthesis for entity %s: %s",
+                        ent_id,
+                        exc,
+                    )
+
+        # ── (9) Finalise ──────────────────────────────────────────────
+        if progress is not None:
+            progress.step_end()
 
         elapsed = (datetime.now(UTC) - start).total_seconds()
+
+        if _metric_entities_stored is not None:
+            _metric_entities_stored.labels(action="created").inc(stats_created)
+            _metric_entities_stored.labels(action="merged").inc(stats_merged)
+            _metric_entities_stored.labels(action="aliased").inc(stats_aliased)
+
+        if _metric_duration is not None:
+            _metric_duration.observe(elapsed)
+
+        # Update content_hash on the persisted document if it was loaded from DB
+        if doc is not None and doc.content_hash is None:
+            doc.content_hash = hashlib.sha256(
+                doc_content.encode("utf-8")
+            ).hexdigest()
+            self.db.add(doc)
+
         logger.info(
-            "Document %s processed in %.2fs: created=%d merged=%d aliased=%d rels=%d errors=%d",
+            "Document %s processed in %.2fs: created=%d merged=%d aliased=%d "
+            "rels=%d errors=%d",
             document_id,
             elapsed,
             stats_created,
@@ -323,7 +592,7 @@ class GraphBuilder:
             len(errors),
         )
 
-        return {
+        result = {
             "document_id": str(document_id),
             "entities_created": stats_created,
             "entities_merged": stats_merged,
@@ -333,19 +602,39 @@ class GraphBuilder:
             "elapsed_seconds": round(elapsed, 3),
         }
 
-    async def nightly_consolidation(self, org_id: UUID, *, use_celery: bool = False) -> dict[str, Any]:
+        # Cache idempotency result
+        if idempotency_key is not None:
+            await self._mark_idempotent(org_id, idempotency_key, result)
+
+        return result
+
+    async def nightly_consolidation(
+        self,
+        org_id: UUID,
+        *,
+        use_celery: bool = False,
+        idempotency_prefix: str | None = None,
+    ) -> dict[str, Any]:
         """Nightly consolidation run for an organization.
 
         Processes unindexed documents and discovers cross-document
         relationships between existing entities.
 
-        Returns consolidated stats across all documents processed.
+        Args:
+            org_id: Organization whose documents to process.
+            use_celery: If True, dispatches Celery tasks instead of
+                processing in-process.
+            idempotency_prefix: Optional — each document gets an
+                idempotency key ``{prefix}:{doc_id}``.
+
+        Returns:
+            Consolidated stats across all documents processed.
         """
-        import asyncio
         start = datetime.now(UTC)
         consolidated: dict[str, Any] = {
             "org_id": str(org_id),
             "documents_processed": 0,
+            "documents_failed": 0,
             "entities_created": 0,
             "entities_merged": 0,
             "entities_aliased": 0,
@@ -354,243 +643,377 @@ class GraphBuilder:
             "elapsed_seconds": 0.0,
         }
 
-        if self.document_loader is not None:
-            unprocessed = await self.document_loader.get_unprocessed(org_id)
-            
-            # Filter docs to process
-            docs_to_process = []
-            for doc in unprocessed:
-                if getattr(doc, "last_kg_processed_at", None) and doc.source_updated_at:
-                    if doc.source_updated_at <= doc.last_kg_processed_at:
-                        logger.info("Skipping document %s: already processed for KG (incremental).", doc.id)
+        if self.document_loader is None:
+            logger.warning("No document_loader configured; nightly consolidation skipped")
+            return consolidated
+
+        unprocessed = await self.document_loader.get_unprocessed(org_id)
+
+        docs_to_process = []
+        for doc in unprocessed:
+            if getattr(doc, "last_kg_processed_at", None) and doc.source_updated_at:
+                if doc.source_updated_at <= doc.last_kg_processed_at:
+                    logger.info(
+                        "Skipping document %s: already processed (incremental).",
+                        doc.id,
+                    )
+                    continue
+            docs_to_process.append(doc)
+
+        if not docs_to_process:
+            logger.info("No documents to process for org %s", org_id)
+            consolidated["elapsed_seconds"] = round(
+                (datetime.now(UTC) - start).total_seconds(), 3
+            )
+            return consolidated
+
+        if use_celery:
+            from app.worker.tasks.kg_tasks import process_document_kg
+
+            for doc in docs_to_process:
+                process_document_kg.delay(str(doc.id), str(org_id))
+                consolidated["documents_processed"] += 1
+        else:
+            # Process each document; track failures separately
+            success_count = 0
+            fail_count = 0
+
+            for doc in docs_to_process:
+                try:
+                    key = (
+                        f"{idempotency_prefix}:{doc.id}"
+                        if idempotency_prefix
+                        else None
+                    )
+                    doc_result = await self.build_from_document(
+                        doc.id, org_id, idempotency_key=key
+                    )
+                    if doc_result.get("skipped"):
+                        success_count += 1
                         continue
-                docs_to_process.append(doc)
+                    consolidated["entities_created"] += doc_result.get(
+                        "entities_created", 0
+                    )
+                    consolidated["entities_merged"] += doc_result.get(
+                        "entities_merged", 0
+                    )
+                    consolidated["entities_aliased"] += doc_result.get(
+                        "entities_aliased", 0
+                    )
+                    consolidated["relationships_created"] += doc_result.get(
+                        "relationships_created", 0
+                    )
+                    if doc_result.get("errors"):
+                        consolidated["errors"].extend(
+                            {
+                                "document_id": str(doc.id),
+                                **e,
+                            }
+                            for e in doc_result["errors"]
+                        )
+                    success_count += 1
+                except Exception as exc:
+                    logger.error(
+                        "Failed to process document %s: %s", doc.id, exc
+                    )
+                    consolidated["errors"].append({
+                        "document_id": str(doc.id),
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                    })
+                    fail_count += 1
 
-            if use_celery:
-                from app.worker.tasks.kg_tasks import process_document_kg
+            consolidated["documents_processed"] = success_count
+            consolidated["documents_failed"] = fail_count
+
+            # Phase 1.3: Only update last_kg_processed_at when ALL docs succeed
+            if fail_count == 0 and success_count > 0:
                 for doc in docs_to_process:
-                    process_document_kg.delay(str(doc.id), str(org_id))
-                    consolidated["documents_processed"] += 1
-            else:
-                # 1. Load document content sequentially to avoid concurrent DB access on same session
-                doc_contents = []
-                for doc in docs_to_process:
-                    try:
-                        content = doc.content
-                        if not content:
-                            content = await self._load_document_content(doc.id)
-                        doc_contents.append((doc, content))
-                    except Exception as exc:
-                        consolidated["errors"].append({
-                            "document_id": str(doc.id),
-                            "error": f"Failed to load content: {exc}",
-                            "error_type": type(exc).__name__
-                        })
-
-                # 2. Run LLM extraction in parallel using asyncio.gather (no DB access here)
-                semaphore = asyncio.Semaphore(3)
-                
-                async def extract_parallel_llm(doc, content):
-                    async with semaphore:
-                        try:
-                            chunks = self.extractor.chunker.chunk(content)
-                            all_entities = []
-                            all_relationships = []
-                            errors = []
-                            
-                            # Use parallel batch extraction if available on extractor
-                            if hasattr(self.extractor, "extract_parallel") and (self.llm or getattr(self, "llm", None)):
-                                results = await self.extractor.extract_parallel(chunks, self.llm)
-                                for res in results:
-                                    if isinstance(res, Exception):
-                                        errors.append({"error": str(res)})
-                                    else:
-                                        all_entities.extend(res.entities)
-                                        all_relationships.extend(res.relationships)
-                            else:
-                                active_llm = self.llm
-                                if active_llm:
-                                    for batch_num, i in enumerate(range(0, len(chunks), self._batch_size), start=1):
-                                        batch = chunks[i : i + self._batch_size]
-                                        res = await self.extractor.extract_with_retry(batch, active_llm)
-                                        all_entities.extend(res.entities)
-                                        all_relationships.extend(res.relationships)
-                            return doc, all_entities, all_relationships, errors, None
-                        except Exception as exc:
-                            return doc, [], [], [], exc
-
-                extraction_tasks = [extract_parallel_llm(doc, content) for doc, content in doc_contents]
-                extraction_results = await asyncio.gather(*extraction_tasks)
-
-                # 3. Resolve and write to database sequentially to avoid concurrency issues on the DB session
-                for doc, entities, relationships, extract_errors, exc in extraction_results:
-                    if exc:
-                        logger.error("Nightly consolidation LLM extraction failed for doc %s: %s", doc.id, exc)
-                        consolidated["errors"].append({
-                            "document_id": str(doc.id),
-                            "error": str(exc),
-                            "error_type": type(exc).__name__
-                        })
-                        continue
-
-                    if extract_errors:
-                        consolidated["errors"].extend(extract_errors)
-
-                    try:
-                        stats_created = 0
-                        stats_merged = 0
-                        stats_aliased = 0
-                        name_to_id = {}
-                        newly_created_entity_ids = []
-                        doc_id_str = str(doc.id)
-
-                        for entity in entities:
-                            ent_name = entity.name
-                            try:
-                                resolution = await self._resolve_and_store(entity, org_id, doc_id_str)
-                                if resolution.action == "create_new":
-                                    stats_created += 1
-                                    resolved_id = await self._get_entity_id_for_name(ent_name, org_id)
-                                    if resolved_id and not entity.description:
-                                        newly_created_entity_ids.append(resolved_id)
-                                elif resolution.action == "merge":
-                                    stats_merged += 1
-                                elif resolution.action == "alias":
-                                    stats_aliased += 1
-
-                                resolved_id = await self._get_entity_id_for_name(ent_name, org_id)
-                                if resolved_id is not None:
-                                    name_to_id[ent_name] = resolved_id
-                            except Exception as e:
-                                consolidated["errors"].append({
-                                    "document_id": str(doc.id),
-                                    "entity_name": ent_name,
-                                    "error": f"Resolution failed: {e}",
-                                    "error_type": type(e).__name__
-                                })
-
-                        # Create relationships
-                        from app.db.models.relationship import GraphRelationship
-                        from sqlalchemy import select
-                        stats_relationships = 0
-
-                        for rel in relationships:
-                            source_id = name_to_id.get(rel.source_entity_name)
-                            target_id = name_to_id.get(rel.target_entity_name)
-                            if source_id is None or target_id is None:
-                                continue
-                            try:
-                                stmt = select(GraphRelationship).where(
-                                    GraphRelationship.organization_id == org_id,
-                                    GraphRelationship.source_entity_id == source_id,
-                                    GraphRelationship.target_entity_id == target_id,
-                                    GraphRelationship.relationship_type == rel.relationship_type,
-                                    GraphRelationship.is_current == True
-                                )
-                                res = await self.db.execute(stmt)
-                                existing_rel = res.scalar_one_or_none()
-
-                                if existing_rel:
-                                    await self.entity_repo.update_relationship(
-                                        self.db,
-                                        existing_rel,
-                                        source_document_ids=[doc_id_str],
-                                    )
-                                else:
-                                    await self.entity_repo.create_relationship(
-                                        self.db,
-                                        organization_id=org_id,
-                                        source_entity_id=source_id,
-                                        target_entity_id=target_id,
-                                        relationship_type=rel.relationship_type,
-                                        description=rel.description,
-                                        properties={"source_quote": rel.source_quote},
-                                        source_document_ids=[doc_id_str],
-                                        extraction_confidence=rel.confidence,
-                                    )
-                                stats_relationships += 1
-                            except Exception as e:
-                                consolidated["errors"].append({
-                                    "document_id": str(doc.id),
-                                    "source": rel.source_entity_name,
-                                    "target": rel.target_entity_name,
-                                    "error": f"Relationship failed: {e}",
-                                    "error_type": type(e).__name__
-                                })
-
-                        # Description synthesis
-                        if newly_created_entity_ids and self.llm:
-                            for ent_id in newly_created_entity_ids:
-                                try:
-                                    await self._synthesize_entity_description(ent_id, org_id, self.llm)
-                                except Exception as e:
-                                    logger.warning("Failed description synthesis for entity %s: %s", ent_id, e)
-
-                        consolidated["documents_processed"] += 1
-                        consolidated["entities_created"] += stats_created
-                        consolidated["entities_merged"] += stats_merged
-                        consolidated["entities_aliased"] += stats_aliased
-                        consolidated["relationships_created"] += stats_relationships
-
-                        # Update last_kg_processed_at
-                        doc.last_kg_processed_at = datetime.now(UTC)
-                        self.db.add(doc)
-                        await self.db.flush()
-
-                    except Exception as exc:
-                        logger.error("Nightly consolidation DB storage failed for doc %s: %s", doc.id, exc)
-                        consolidated["errors"].append({
-                            "document_id": str(doc.id),
-                            "error": f"Storage failed: {exc}",
-                            "error_type": type(exc).__name__
-                        })
+                    doc.last_kg_processed_at = datetime.now(UTC)
+                    self.db.add(doc)
+                await self.db.flush()
+                logger.info(
+                    "Updated last_kg_processed_at for %d documents",
+                    success_count,
+                )
 
         elapsed = (datetime.now(UTC) - start).total_seconds()
         consolidated["elapsed_seconds"] = round(elapsed, 3)
         logger.info(
-            "Nightly consolidation for org %s complete: %d docs processed (%.2fs)",
+            "Nightly consolidation for org %s complete: %d processed, %d failed (%.2fs)",
             org_id,
             consolidated["documents_processed"],
+            consolidated["documents_failed"],
             elapsed,
         )
         return consolidated
 
-    async def _build_name_map(
-        self, extraction_result: ExtractionResult, org_id: UUID
-    ) -> dict[str, UUID]:
-        """Build a mapping from entity names (as extracted) to canonical UUIDs.
+    # ------------------------------------------------------------------
+    # Batch resolution & storage (Phase 2)
+    # ------------------------------------------------------------------
 
-        After all entities in the extraction have been resolved and persisted,
-        this method looks up the canonical UUID for each unique entity name
-        by querying the DB via normalized name.  Newly created entities are
-        already flushed to the DB and visible to this query.
+    async def _resolve_and_store_batch(
+        self,
+        entities: list[ExtractedEntity],
+        org_id: UUID,
+        document_id: UUID,
+        errors: list[dict[str, Any]],
+    ) -> dict[str, "_ResolutionEntry"]:
+        """Resolve multiple entities via ``resolve_batch`` and persist results.
 
-        This is the key method for relationship creation: each
-        ``ExtractedRelationship`` refers to entities by name, and this map
-        resolves those names to concrete ``UUID`` values.
+        Uses the resolver's ``resolve_batch`` for parallel LLM verification,
+        then persists each entity with ``asyncio.gather`` for parallel DB I/O.
 
-        Args:
-            extraction_result: The full extraction result whose entities have
-                already been resolved and persisted.
-            org_id: Organization scope for lookups.
-
-        Returns:
-            Mapping of entity name → canonical ``UUID``.  Names that cannot
-            be resolved are **not** present in the dictionary.
+        Returns a mapping of entity name → ``_ResolutionEntry`` with the
+        resolution result and optional stored entity ID.
         """
-        name_map: dict[str, UUID] = {}
-        seen: set[str] = set()
+        from app.db.models.entity import GraphEntity
 
-        for entity in extraction_result.entities:
-            if entity.name in seen:
-                continue
-            seen.add(entity.name)
+        if not entities:
+            return {}
 
-            entity_id: UUID | None = await self._get_entity_id_for_name(entity.name, org_id)
-            if entity_id is not None:
-                name_map[entity.name] = entity_id
+        resolvables: list[ResolvableEntity] = [
+            _ResolvableWrapper(e) for e in entities
+        ]
 
-        return name_map
+        batch_results = await self.resolver.resolve_batch(resolvables, org_id)
+
+        resolution_map: dict[str, "_ResolutionEntry"] = {}
+
+        async def _store_one(
+            entity: ExtractedEntity, result: ResolutionResult
+        ) -> tuple[str, _ResolutionEntry | None]:
+            ent_name = entity.name
+            try:
+                entry = await self._persist_resolution(
+                    entity, result, org_id, str(document_id)
+                )
+                return ent_name, entry
+            except Exception as exc:
+                logger.warning(
+                    "Failed to persist entity %r: %s", ent_name, exc
+                )
+                errors.append({
+                    "entity_name": ent_name,
+                    "entity_type": entity.entity_type,
+                    "error": str(exc),
+                    "error_type": type(exc).__name__,
+                })
+                return ent_name, None
+
+        # Parallel DB writes — zip with original entities for correct type
+        tasks = [_store_one(e, r) for e, (_, r) in zip(entities, batch_results)]
+        store_results = await asyncio.gather(*tasks)
+
+        for ent_name, entry in store_results:
+            if entry is not None:
+                resolution_map[ent_name] = entry
+
+        return resolution_map
+
+    async def _persist_resolution(
+        self,
+        entity: ExtractedEntity,
+        resolution: ResolutionResult,
+        org_id: UUID,
+        doc_id_str: str,
+    ) -> _ResolutionEntry | None:
+        """Persist a single resolution result to the database.
+
+        Returns a ``_ResolutionEntry`` with the action and entity ID, or
+        ``None`` if the persistence failed.
+        """
+        from app.db.models.entity import GraphEntity
+
+        normalized = entity.name.lower().strip()
+
+        if resolution.action == "create_new":
+            created = await self.entity_repo.create_entity(
+                self.db,
+                organization_id=org_id,
+                entity_type=entity.entity_type,
+                name=entity.name,
+                normalized_name=normalized,
+                description=entity.description,
+                properties=entity.properties,
+                source_document_ids=[doc_id_str],
+                extraction_confidence=entity.confidence,
+            )
+            entity_id = created.id if hasattr(created, "id") else None
+            return _ResolutionEntry(
+                resolution=resolution,
+                entity_id=entity_id,
+                action="create_new",
+            )
+
+        elif resolution.action == "merge":
+            if resolution.canonical_id is None:
+                raise ValueError(
+                    f"Resolution returned action=merge but canonical_id is None "
+                    f"for {entity.name!r}"
+                )
+            await self._merge_entity(
+                entity, resolution, org_id, doc_id_str
+            )
+            return _ResolutionEntry(
+                resolution=resolution,
+                entity_id=resolution.canonical_id,
+                action="merge",
+            )
+
+        elif resolution.action == "alias":
+            if resolution.canonical_id is None:
+                raise ValueError(
+                    f"Resolution returned action=alias but canonical_id is None "
+                    f"for {entity.name!r}"
+                )
+            await self.entity_repo.create_alias(
+                self.db,
+                organization_id=org_id,
+                canonical_entity_id=resolution.canonical_id,
+                alias_name=entity.name,
+                normalized_alias=normalized,
+                resolution_method="llm_verified",
+                resolution_confidence=resolution.confidence,
+            )
+            return _ResolutionEntry(
+                resolution=resolution,
+                entity_id=resolution.canonical_id,
+                action="alias",
+            )
+
+        return None
+
+    async def _merge_entity(
+        self,
+        entity: ExtractedEntity,
+        resolution: ResolutionResult,
+        org_id: UUID,
+        doc_id_str: str,
+    ) -> None:
+        """Merge an extracted entity into an existing canonical entity.
+
+        Handles SCD-2 versioning when description or properties have changed,
+        using deep equality comparison (``json.dumps(sort_keys=True)``).
+
+        Registers the extracted name as an alias when it differs from the
+        canonical name.
+        """
+        from app.db.models.entity import GraphEntity
+
+        if resolution.canonical_id is None:
+            raise ValueError("Merge requires canonical_id")
+
+        canonical = await self.db.get(GraphEntity, resolution.canonical_id)
+        if canonical is None:
+            raise ValueError(
+                f"Canonical entity {resolution.canonical_id} not found "
+                f"for merge of {entity.name!r}"
+            )
+
+        desc_changed = False
+        if entity.description:
+            desc_changed = entity.description != canonical.description
+
+        props_changed = self._deep_props_changed(
+            canonical.properties, entity.properties
+        )
+
+        if desc_changed or props_changed:
+            logger.info(
+                "Triggering SCD-2 version update for entity %s (%s) "
+                "due to content change",
+                canonical.name,
+                canonical.id,
+            )
+            await self.entity_repo.version_entity(
+                self.db,
+                canonical.id,
+                description=entity.description or canonical.description,
+                properties=entity.properties,
+                source_document_ids=[doc_id_str],
+                extraction_confidence=max(
+                    entity.confidence,
+                    canonical.extraction_confidence or 0.0,
+                ),
+            )
+        else:
+            await self.entity_repo.update_entity(
+                self.db,
+                canonical,
+                source_document_ids=[doc_id_str],
+                extraction_confidence=max(
+                    entity.confidence,
+                    canonical.extraction_confidence or 0.0,
+                ),
+            )
+
+        # Register alias when names differ (case-insensitive)
+        normalized = entity.name.lower().strip()
+        if canonical.normalized_name != normalized:
+            await self.entity_repo.create_alias(
+                self.db,
+                organization_id=org_id,
+                canonical_entity_id=resolution.canonical_id,
+                alias_name=entity.name,
+                normalized_alias=normalized,
+                resolution_method="llm_verified",
+                resolution_confidence=resolution.confidence,
+            )
+
+    # ------------------------------------------------------------------
+    # Idempotency helpers (Phase 3)
+    # ------------------------------------------------------------------
+
+    async def _check_idempotency(
+        self, org_id: UUID, key: str
+    ) -> dict[str, Any] | None:
+        """Check if an idempotency key has already been processed.
+
+        Returns the cached result dict if found, ``None`` otherwise.
+        """
+        try:
+            from app.clients.redis import RedisClient
+
+            redis = RedisClient()
+            await redis.connect()
+            try:
+                cache_key = f"idempotency:{org_id}:{key}"
+                raw = await redis.get(cache_key)
+                if raw is not None:
+                    return json.loads(raw)
+            finally:
+                await redis.close()
+        except Exception:
+            logger.debug("Idempotency check failed (non-fatal)")
+        return None
+
+    async def _mark_idempotent(
+        self, org_id: UUID, key: str, result: dict[str, Any]
+    ) -> None:
+        """Mark an idempotency key as processed with its result.
+
+        The cached result is returned on subsequent ``_check_idempotency``
+        calls within the TTL window.
+        """
+        if self._config.idempotency_ttl <= 0:
+            return
+        try:
+            from app.clients.redis import RedisClient
+
+            redis = RedisClient()
+            await redis.connect()
+            try:
+                cache_key = f"idempotency:{org_id}:{key}"
+                await redis.set(
+                    cache_key,
+                    json.dumps(result, default=str),
+                    ttl=self._config.idempotency_ttl,
+                )
+            finally:
+                await redis.close()
+        except Exception:
+            logger.debug("Idempotency mark failed (non-fatal)")
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -622,14 +1045,14 @@ class GraphBuilder:
     ) -> ResolutionResult:
         """Resolve a single extracted entity and persist the action.
 
-        - **create_new** → create a new entity
-        - **merge** → update the existing canonical entity (append source
-          docs, optionally boost confidence)
-        - **alias** → register an alias pointing at the canonical entity
-        """
-        from app.db.models.entity import GraphEntity
+        This is the sequential (non-batch) path, kept for backward
+        compatibility.  Prefer ``_resolve_and_store_batch`` for new code.
 
-        resolvable: ResolvableEntity = _ResolvableWrapper(entity)
+        - ``create_new`` → create a new entity
+        - ``merge`` → update the existing canonical entity
+        - ``alias`` → register an alias pointing at the canonical entity
+        """
+        resolvable = _ResolvableWrapper(entity)
         resolution = await self.resolver.resolve(resolvable, org_id)
 
         normalized = entity.name.lower().strip()
@@ -650,79 +1073,16 @@ class GraphBuilder:
         elif resolution.action == "merge":
             if resolution.canonical_id is None:
                 raise ValueError(
-                    f"Resolution returned action=merge but canonical_id is None for {entity.name!r}"
+                    f"Resolution returned action=merge but canonical_id is None "
+                    f"for {entity.name!r}"
                 )
-            canonical = await self.db.get(GraphEntity, resolution.canonical_id)
-            if canonical is None:
-                raise ValueError(
-                    f"Canonical entity {resolution.canonical_id} not found for merge of {entity.name!r}"
-                )
-
-            # Check if SCD-2 versioning should be triggered (description or properties updated)
-            import json
-            desc_changed = False
-            if entity.description and entity.description != canonical.description:
-                desc_changed = True
-
-            props_changed = False
-            try:
-                canonical_props = canonical.properties
-                if isinstance(canonical_props, str):
-                    canonical_props = json.loads(canonical_props)
-                else:
-                    canonical_props = canonical_props or {}
-            except Exception:
-                canonical_props = {}
-
-            for k, v in entity.properties.items():
-                if canonical_props.get(k) != v:
-                    props_changed = True
-                    break
-
-            if desc_changed or props_changed:
-                logger.info(
-                    "Triggering SCD-2 version update for entity %s (%s) due to content change",
-                    canonical.name,
-                    canonical.id,
-                )
-                await self.entity_repo.version_entity(
-                    self.db,
-                    canonical.id,
-                    description=entity.description or canonical.description,
-                    properties=entity.properties,
-                    source_document_ids=[doc_id_str],
-                    extraction_confidence=max(
-                        entity.confidence,
-                        canonical.extraction_confidence or 0.0,
-                    ),
-                )
-            else:
-                await self.entity_repo.update_entity(
-                    self.db,
-                    canonical,
-                    source_document_ids=[doc_id_str],
-                    extraction_confidence=max(
-                        entity.confidence,
-                        canonical.extraction_confidence or 0.0,
-                    ),
-                )
-            # Also register the extracted name as an alias when it differs
-            # from the canonical name (case-insensitive comparison).
-            if canonical.normalized_name != normalized:
-                await self.entity_repo.create_alias(
-                    self.db,
-                    organization_id=org_id,
-                    canonical_entity_id=resolution.canonical_id,
-                    alias_name=entity.name,
-                    normalized_alias=normalized,
-                    resolution_method="llm_verified",
-                    resolution_confidence=resolution.confidence,
-                )
+            await self._merge_entity(entity, resolution, org_id, doc_id_str)
 
         elif resolution.action == "alias":
             if resolution.canonical_id is None:
                 raise ValueError(
-                    f"Resolution returned action=alias but canonical_id is None for {entity.name!r}"
+                    f"Resolution returned action=alias but canonical_id is None "
+                    f"for {entity.name!r}"
                 )
             await self.entity_repo.create_alias(
                 self.db,
@@ -736,12 +1096,13 @@ class GraphBuilder:
 
         return resolution
 
-    async def _get_entity_id_for_name(self, name: str, org_id: UUID) -> UUID | None:
+    async def _get_entity_id_for_name(
+        self, name: str, org_id: UUID
+    ) -> UUID | None:
         """Look up a canonical entity UUID by name (post-resolution).
 
         Used during relationship creation to map extracted entity names to
-        concrete IDs.  Queries by normalized name — entities must have
-        already been flushed to the DB.
+        concrete IDs.  Entities must have already been flushed to the DB.
         """
         normalized = name.lower().strip()
         db_entity = await self.entity_repo.get_entity_by_normalized_name(
@@ -760,33 +1121,48 @@ class GraphBuilder:
         org_id: UUID,
         llm: LLMProtocol,
     ) -> None:
-        """Fetch all source quotes from relationships for this entity and synthesize a description."""
-        from sqlalchemy import select
-        from app.db.models.relationship import GraphRelationship
+        """Fetch source quotes from relationships and synthesize a description.
+
+        Uses paginated relationship queries (Phase 1.2) to avoid loading
+        10k+ relationships for hub entities.
+        """
         from app.db.models.entity import GraphEntity
-        import json
 
         entity = await self.db.get(GraphEntity, entity_id)
         if not entity:
             return
 
-        stmt = select(GraphRelationship).where(
-            GraphRelationship.organization_id == org_id,
-            (GraphRelationship.source_entity_id == entity_id) | (GraphRelationship.target_entity_id == entity_id),
-            GraphRelationship.is_current == True
-        )
-        res = await self.db.execute(stmt)
-        rels = res.scalars().all()
+        # Paginated relationship fetch
+        page_size = self._config.relationship_page_size
+        max_pages = self._config.relationship_max_pages
+        all_rels: list[GraphRelationship] = []
+        offset = 0
 
-        quotes = []
-        for rel in rels:
+        for page_num in range(max_pages):
+            batch = await self.entity_repo.get_relationships_for_entity(
+                self.db,
+                entity_id,
+                limit=page_size,
+                skip=offset,
+            )
+            if not batch:
+                break
+            all_rels.extend(batch)
+            offset += page_size
+
+        if not all_rels:
+            return
+
+        # Extract source quotes from relationship properties
+        quotes: list[str] = []
+        for rel in all_rels:
             try:
                 props = rel.properties
                 if isinstance(props, str):
                     props = json.loads(props)
-                quote = props.get("source_quote")
-                if quote:
-                    quotes.append(quote)
+                quote = props.get("source_quote") if isinstance(props, dict) else None
+                if quote and isinstance(quote, str) and quote.strip():
+                    quotes.append(quote.strip())
             except Exception:
                 pass
 
@@ -794,10 +1170,12 @@ class GraphBuilder:
             return
 
         prompt = (
-            f"Write a comprehensive, professional description for the entity named '{entity.name}' "
-            f"({entity.entity_type}) based on the following context quotes extracted from source documents:\n\n"
-            + "\n".join(f"- {q}" for q in set(quotes)) + "\n\n"
-            "Keep the description factual, concise, and focused on the entity's role/meaning in the organization. "
+            f"Write a comprehensive, professional description for the entity "
+            f"named '{entity.name}' ({entity.entity_type}) based on the "
+            f"following context quotes extracted from source documents:\n\n"
+            + "\n".join(f"- {q}" for q in set(quotes))
+            + "\n\nKeep the description factual, concise, and focused on "
+            "the entity's role/meaning in the organization. "
             "Write only the description text without any prefixes or wrappers."
         )
 
@@ -808,13 +1186,66 @@ class GraphBuilder:
                 self.db.add(entity)
                 await self.db.flush()
                 logger.info(
-                    "Synthesized description for entity %s (%s): %s",
+                    "Synthesized description for entity %s (%s): %.50s",
                     entity.name,
                     entity_id,
-                    entity.description[:50]
+                    entity.description or "",
                 )
         except Exception as e:
-            logger.warning("Failed to synthesize description for entity %s: %s", entity.name, e)
+            logger.warning(
+                "Failed to synthesize description for entity %s: %s",
+                entity.name,
+                e,
+            )
+
+    # ------------------------------------------------------------------
+    # Static helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _deep_props_changed(
+        old_props: Any, new_props: dict[str, Any]
+    ) -> bool:
+        """Deep comparison of entity properties using JSON serialisation.
+
+        Handles nested dicts, different types, and None values correctly.
+        This is the Phase 1.4 fix — replaces the broken ``!=`` iteration
+        that missed structural differences in nested dicts.
+        """
+        # Deserialise old_props if it's a JSON string
+        if isinstance(old_props, str):
+            try:
+                old_props = json.loads(old_props)
+            except (json.JSONDecodeError, TypeError):
+                old_props = {}
+        if not isinstance(old_props, dict):
+            old_props = {}
+
+        # Both None / empty
+        if not old_props and not new_props:
+            return False
+
+        # One is None/empty but the other has content
+        if not old_props or not new_props:
+            return True
+
+        old_json = json.dumps(old_props, sort_keys=True, default=str)
+        new_json = json.dumps(new_props, sort_keys=True, default=str)
+        return old_json != new_json
+
+
+# ---------------------------------------------------------------------------
+# Resolution entry — tracks outcome of persisting a resolved entity
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _ResolutionEntry:
+    """Tracks the result of persisting a resolved entity."""
+
+    resolution: ResolutionResult
+    entity_id: UUID | None
+    action: str
 
 
 # ---------------------------------------------------------------------------

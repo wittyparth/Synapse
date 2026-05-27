@@ -13,6 +13,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.entity import EntityAlias, GraphEntity
+from app.db.models.relationship import GraphRelationship
 
 
 class EntityRepoProtocol(Protocol):
@@ -128,6 +129,17 @@ class EntityRepoProtocol(Protocol):
         properties: dict[str, Any] | None = None,
         source_document_ids: list[str] | None = None,
     ) -> Any: ...
+
+    async def get_relationships_for_entity(
+        self,
+        db: AsyncSession,
+        entity_id: UUID,
+        *,
+        relationship_type: str | None = None,
+        direction: str = "both",
+        skip: int = 0,
+        limit: int = 100,
+    ) -> list[GraphRelationship]: ...
 
     # ── Graph traversal ────────────────────────────────────────────────
 
