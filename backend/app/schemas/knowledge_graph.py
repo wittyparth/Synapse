@@ -208,6 +208,17 @@ class MergeResponse(BaseSchema):
     merged_count: int
 
 
+# --- Graph / Path ---
+
+
+class PathRequest(BaseSchema):
+    """Shortest path request."""
+
+    source_entity_id: UUID
+    target_entity_id: UUID
+    max_depth: int = Field(default=5, ge=1, le=10)
+
+
 # --- NL Query ---
 
 
@@ -223,3 +234,38 @@ class GraphQueryResponse(BaseSchema):
 
     results: list[dict[str, Any]]
     path: list[dict[str, Any]] | None = None
+
+
+class NlQueryRequest(BaseSchema):
+    """Natural language graph query request (querier-based)."""
+
+    query: str = Field(..., min_length=1)
+    max_depth: int = Field(default=2, ge=1, le=6)
+    max_entities: int | None = Field(default=None, ge=1, le=20)
+
+
+class NlQueryResponse(BaseSchema):
+    """Natural language graph query response with merged subgraph."""
+
+    nodes: list[dict[str, Any]]
+    edges: list[dict[str, Any]]
+    query_entities: list[str]
+
+
+# --- Decision Graph ---
+
+
+class DecisionGraphResponse(BaseSchema):
+    """Decision graph response."""
+
+    entities: list[dict[str, Any]]
+    relationships: list[dict[str, Any]]
+
+
+# --- Active At ---
+
+
+class ActiveAtQueryParams(BaseSchema):
+    """Query parameters for active-at-time."""
+
+    at_time: datetime

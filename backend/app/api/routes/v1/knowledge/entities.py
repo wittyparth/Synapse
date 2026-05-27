@@ -1,10 +1,10 @@
 """Knowledge graph entity + graph API routes."""
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query
-from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DBSession, OrgID
 from app.core.exceptions import AuthorizationError, NotFoundError
@@ -33,8 +33,6 @@ from app.schemas.knowledge_graph import (
 router = APIRouter()
 
 
-
-
 # ---------------------------------------------------------------------------
 # Entity CRUD
 # ---------------------------------------------------------------------------
@@ -61,6 +59,21 @@ async def list_entities(
         limit=limit,
     )
     return entities
+
+
+@router.get("/entities/active-at", response_model=list[EntityRead])
+async def get_entities_active_at(
+    db: DBSession,
+    user: CurrentUser,
+    at_time: datetime = Query(..., description="point in time (ISO 8601)"),
+    organization_id: OrgID = None,
+) -> Any:
+    """Get entities that were active/valid at a specific point in time."""
+    from app.services.knowledge_graph.querier import GraphQuerier
+
+    await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
+    qr = GraphQuerier(db)
+    return await qr.get_entities_active_at(organization_id, at_time)
 
 
 @router.get("/entities/{entity_id}", response_model=EntityWithNeighbors)

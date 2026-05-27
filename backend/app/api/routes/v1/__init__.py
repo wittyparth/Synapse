@@ -19,6 +19,7 @@ from app.api.routes.v1 import webhooks
 from app.api.routes.v1.conflicts import endpoints as conflict_endpoints
 from app.api.routes.v1.decisions import endpoints as decision_endpoints
 from app.api.routes.v1.knowledge import entities as knowledge_entities
+from app.api.routes.v1.knowledge import graph as knowledge_graph
 from app.api.routes.v1.webhooks import incoming as webhooks_incoming
 
 v1_router = APIRouter()
@@ -123,6 +124,11 @@ v1_router.include_router(
 # Knowledge graph entity + query routes
 v1_router.include_router(
     knowledge_entities.router,
+    prefix="/knowledge",
+    tags=["knowledge"],
+)
+v1_router.include_router(
+    knowledge_graph.router,
     prefix="/knowledge",
     tags=["knowledge"],
 )
