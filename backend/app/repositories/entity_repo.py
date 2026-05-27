@@ -431,6 +431,23 @@ async def delete_alias(db: AsyncSession, alias_id: UUID) -> None:
 # ---------------------------------------------------------------------------
 
 
+async def get_all_entity_names(
+    db: AsyncSession, organization_id: UUID
+) -> list[tuple[str, str, UUID]]:
+    """Fetch all (normalized_name, entity_type, id) for current entities.
+
+    Used by the resolver for fuzzy pre-filtering in Stage 1.
+    """
+    result = await db.execute(
+        select(GraphEntity.normalized_name, GraphEntity.entity_type, GraphEntity.id).where(
+            GraphEntity.organization_id == organization_id,
+            GraphEntity.is_current.is_(True),
+        )
+    )
+    rows = result.all()
+    return [(row[0], row[1], row[2]) for row in rows]
+
+
 async def get_entity_neighbors(
     db: AsyncSession,
     entity_id: UUID,

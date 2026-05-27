@@ -368,6 +368,50 @@ class Settings(BaseSettings):
     KG_COST_PER_1K_INPUT_TOKENS: float = 0.0025
     KG_COST_PER_1K_OUTPUT_TOKENS: float = 0.01
 
+    # === Knowledge Graph Resolver ===
+    # Enable/disable resolver
+    KG_RESOLVER_ENABLED: bool = True
+    # Embedding search score threshold (0-1)
+    KG_RESOLVER_EMBEDDING_SCORE_THRESHOLD: float = 0.7
+    # Max candidates returned from embedding search
+    KG_RESOLVER_MAX_CANDIDATES: int = 10
+    # Model override for resolver LLM verification (empty = use AI_MODEL)
+    KG_RESOLVER_MODEL: str = ""
+    # Provider override for resolver LLM (empty = use LLM_PROVIDER)
+    KG_RESOLVER_PROVIDER: str = ""
+    # Cross-encoder enabled flag
+    KG_RESOLVER_ENABLE_CROSS_ENCODER: bool = True
+    # Cross-encoder score threshold (0-1)
+    KG_RESOLVER_CROSS_ENCODER_THRESHOLD: float = 0.85
+    # LLM verification threshold — if top candidate score >= this, skip LLM
+    KG_RESOLVER_LLM_SKIP_THRESHOLD: float = 0.95
+    # Heuristic merge threshold (no LLM)
+    KG_RESOLVER_HEURISTIC_MERGE_THRESHOLD: float = 0.85
+    # Heuristic alias threshold (no LLM)
+    KG_RESOLVER_HEURISTIC_ALIAS_THRESHOLD: float = 0.70
+    # Batch resolution batch size
+    KG_RESOLVER_BATCH_SIZE: int = 10
+    # Batch LLM verification — max candidates per batch LLM call
+    KG_RESOLVER_LLM_BATCH_SIZE: int = 5
+    # Fuzzy pre-filter — max Levenshtein distance for exact-match shortcut
+    KG_RESOLVER_FUZZY_MAX_EDIT_DISTANCE: int = 2
+    # Cache TTL for embedding vectors (seconds, 0 = disabled)
+    KG_RESOLVER_CACHE_TTL_EMBEDDING: int = 86400
+    # Cache TTL for cross-encoder scores (seconds, 0 = disabled)
+    KG_RESOLVER_CACHE_TTL_CROSS_ENCODER: int = 3600
+    # Cache TTL for resolution results (seconds, 0 = disabled)
+    KG_RESOLVER_CACHE_TTL_RESOLUTION: int = 300
+    # Enable resolver caching
+    KG_RESOLVER_ENABLE_CACHE: bool = True
+    # Entity collection name template (uses str.format with org_id)
+    KG_RESOLVER_COLLECTION_TEMPLATE: str = "org_{org_id}_entities"
+    # Maximum concurrent LLM calls in batch
+    KG_RESOLVER_MAX_CONCURRENT_LLM: int = 3
+    # Confidence calibration history size
+    KG_RESOLVER_CALIBRATION_HISTORY_SIZE: int = 1000
+    # Enable type compatibility matrix enforcement
+    KG_RESOLVER_ENABLE_TYPE_MATRIX: bool = True
+
     # Document Parser
 
     # Google Drive (optional, for document ingestion via service account)
