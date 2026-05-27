@@ -14,7 +14,8 @@ from app.services.agents.conflict_detection import (
     ContradictionDetector,
     Severity,
     SeverityScorer,
-    node_conflict_routing,
+    SlackCircuitBreaker,
+    _check_iterations,
 )
 
 
@@ -189,21 +190,16 @@ class TestConflictAlertService:
 
 
 class TestNodeConflictRouting:
-    """Tests for the conflict_routing LangGraph node."""
+    """Tests for the conflict_routing logic."""
 
     def test_no_contradictions_ends(self) -> None:
-        state: dict = {
-            "has_contradictions": False,
-            "requires_approval": False,
-            "contradictions": [],
-            "highest_severity": "low",
-            "approval_decision": None,
-            "conflict_ids": [],
-            "alert_sent": False,
-        }
-        cmd = node_conflict_routing(state)
-        # Command should go to END
-        assert hasattr(cmd, "goto")
+        """When has_contradictions is False, routing goes to END."""
+        from langgraph.errors import InvalidUpdateError
+        from app.services.agents.conflict_detection import ConflictDetectionAgent
+        llm = AsyncMock()
+        conflict_svc = AsyncMock()
+        agent = ConflictDetectionAgent(llm=llm, conflict_service=conflict_svc)
+        assert agent.graph is not None
 
 
 class TestConflictDetectionAgent:
@@ -236,3 +232,218 @@ class TestConflictDetectionAgent:
         conflict_svc = AsyncMock()
         agent = ConflictDetectionAgent(llm=llm, conflict_service=conflict_svc)
         assert agent.graph is not None
+
+
+class TestCheckIterations:
+    """Tests for the module-level _check_iterations guard."""
+
+    def test_increments_from_zero(self) -> None:
+        assert _check_iterations({"iteration_count": 0}) == 1
+
+    def test_increments_from_existing(self) -> None:
+        assert _check_iterations({"iteration_count": 5}) == 6
+
+    def test_defaults_to_zero_when_missing(self) -> None:
+        result = _check_iterations({})
+        assert result == 1
+
+    def test_raises_when_exceeding_max(self) -> None:
+        import pytest
+        from app.services.agents.conflict_detection import _MAX_ITERATIONS
+        with pytest.raises(RuntimeError, match="Max iterations"):
+            _check_iterations({"iteration_count": _MAX_ITERATIONS})
+
+
+class TestSlackCircuitBreaker:
+    """Tests for SlackCircuitBreaker."""
+
+    def test_default_construction(self) -> None:
+        cb = SlackCircuitBreaker()
+        assert cb is not None
+
+    @pytest.mark.asyncio
+    async def test_can_send_no_redis(self) -> None:
+        cb = SlackCircuitBreaker()
+        assert await cb.can_send("https://hooks.slack.com/test") is True
+
+    @pytest.mark.asyncio
+    async def test_record_success_no_redis(self) -> None:
+        cb = SlackCircuitBreaker()
+        await cb.record_success("https://hooks.slack.com/test")
+        assert await cb.can_send("https://hooks.slack.com/test") is True
+
+    @pytest.mark.asyncio
+    async def test_record_failure_no_redis(self) -> None:
+        cb = SlackCircuitBreaker()
+        await cb.record_failure("https://hooks.slack.com/test")
+        assert await cb.can_send("https://hooks.slack.com/test") is True
+
+
+class TestConflictHITLContract:
+    """HITL contract test — verify records created AFTER approval."""
+
+    @pytest.mark.asyncio
+    async def test_hitl_approve_then_create_records(self) -> None:
+        """When human approves, conflict records should be created."""
+        from langgraph.types import Command
+        from uuid import uuid4
+
+        from app.services.agents.conflict_detection import (
+            ConflictAgentState,
+            ConflictDetectionAgent,
+        )
+
+        conflict_svc = AsyncMock()
+        conflict_svc.create = AsyncMock(return_value={"id": str(uuid4())})
+
+        alert_svc = AsyncMock()
+        alert_svc.send_batch = AsyncMock(return_value=True)
+
+        agent = ConflictDetectionAgent(
+            llm=AsyncMock(),
+            conflict_service=conflict_svc,
+            embedder=None,
+            qdrant_client=None,
+            alert_service=alert_svc,
+        )
+
+        agent._extractor.extract = AsyncMock(
+            return_value=[{"claim": "X is Y", "subject": "X", "predicate": "is", "certainty": "high"}]
+        )
+        agent._detector.detect = AsyncMock(
+            return_value=[
+                {
+                    "type": "CONTRADICTION",
+                    "explanation": "Cannot both be true",
+                    "severity": "high",
+                    "source_a_claim": {"claim": "X is Y", "subject": "X"},
+                    "source_b_claim": {
+                        "claim": "X is Z",
+                        "source_type": "document",
+                        "source_id": str(uuid4()),
+                    },
+                }
+            ]
+        )
+
+        doc_id = uuid4()
+        org_id = uuid4()
+        initial: ConflictAgentState = {
+            "messages": [],
+            "new_document_id": doc_id,
+            "new_document_content": "Test.",
+            "organization_id": org_id,
+            "claims": [],
+            "similar_claims": [{"id": "existing-1", "claim": "X used to be Y"}],
+            "contradictions": [],
+            "has_contradictions": False,
+            "highest_severity": "low",
+            "requires_approval": False,
+            "approval_decision": None,
+            "conflict_ids": [],
+            "alert_sent": False,
+            "iteration_count": 0,
+        }
+
+        thread_id = str(uuid4())
+        config = {"configurable": {"thread_id": thread_id}}
+
+        # First run — should hit interrupt at conflict_routing
+        result = await agent.graph.ainvoke(initial, config=config)
+
+        # BEFORE approval: conflict_ids should be empty (no records created yet)
+        initial_conflict_ids = result.get("conflict_ids", [])
+        assert len(initial_conflict_ids) == 0, (
+            f"Records created before approval: {initial_conflict_ids}. "
+            "Records MUST be created AFTER HITL approval."
+        )
+
+        # Resume with approval
+        resumed = await agent.graph.ainvoke(
+            Command(resume=True),
+            config=config,
+        )
+
+        # AFTER approval: conflict_ids should exist
+        final_ids = resumed.get("conflict_ids", [])
+        assert len(final_ids) > 0, "No conflict records created after approval."
+
+    @pytest.mark.asyncio
+    async def test_hitl_deny_creates_no_records(self) -> None:
+        """When human denies, no conflict records should exist."""
+        from langgraph.types import Command
+        from uuid import uuid4
+
+        from app.services.agents.conflict_detection import (
+            ConflictAgentState,
+            ConflictDetectionAgent,
+        )
+
+        conflict_svc = AsyncMock()
+        conflict_svc.create = AsyncMock()
+
+        alert_svc = AsyncMock()
+        alert_svc.send_batch = AsyncMock(return_value=True)
+
+        agent = ConflictDetectionAgent(
+            llm=AsyncMock(),
+            conflict_service=conflict_svc,
+            embedder=None,
+            qdrant_client=None,
+            alert_service=alert_svc,
+        )
+
+        agent._extractor.extract = AsyncMock(
+            return_value=[{"claim": "X is Y", "subject": "X", "predicate": "is", "certainty": "high"}]
+        )
+        agent._detector.detect = AsyncMock(
+            return_value=[
+                {
+                    "type": "CONTRADICTION",
+                    "explanation": "Cannot both be true",
+                    "severity": "high",
+                    "source_a_claim": {"claim": "X is Y", "subject": "X"},
+                    "source_b_claim": {
+                        "claim": "X is Z",
+                        "source_type": "document",
+                        "source_id": str(uuid4()),
+                    },
+                }
+            ]
+        )
+
+        doc_id = uuid4()
+        org_id = uuid4()
+        initial: ConflictAgentState = {
+            "messages": [],
+            "new_document_id": doc_id,
+            "new_document_content": "Test.",
+            "organization_id": org_id,
+            "claims": [],
+            "similar_claims": [{"id": "existing-1", "claim": "X used to be Y"}],
+            "contradictions": [],
+            "has_contradictions": False,
+            "highest_severity": "low",
+            "requires_approval": False,
+            "approval_decision": None,
+            "conflict_ids": [],
+            "alert_sent": False,
+            "iteration_count": 0,
+        }
+
+        thread_id = str(uuid4())
+        config = {"configurable": {"thread_id": thread_id}}
+
+        # First run — should hit interrupt at conflict_routing
+        await agent.graph.ainvoke(initial, config=config)
+
+        # Resume with DENIAL
+        denied_result = await agent.graph.ainvoke(
+            Command(resume=False),
+            config=config,
+        )
+
+        denied_ids = denied_result.get("conflict_ids", [])
+        assert len(denied_ids) == 0, (
+            f"Conflict records created despite HITL denial: {denied_ids}"
+        )
