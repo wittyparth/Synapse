@@ -332,6 +332,42 @@ class Settings(BaseSettings):
     RAG_COST_PER_1K_OUTPUT_TOKENS: float = 0.01  # $ per 1k output tokens
     RAG_COST_PER_1K_EMBEDDING_TOKENS: float = 0.00002  # $ per 1k embedding tokens (3-small)
 
+    # === Knowledge Graph Extractor ===
+    # Chunking strategy: full, sample, or progressive
+    KG_CHUNKING_STRATEGY: str = "full"
+    # Max chunks for sample mode (0 = unlimited in full mode)
+    KG_MAX_CHUNKS: int = 0
+    # Paragraphs per chunk group
+    KG_PARAGRAPHS_PER_CHUNK: int = 3
+    # Max concurrent extraction requests
+    KG_MAX_CONCURRENT: int = 3
+    # Model override for extraction (empty = use AI_MODEL)
+    KG_EXTRACTOR_MODEL: str = ""
+    # Provider override for extraction LLM (empty = use LLM_PROVIDER)
+    KG_EXTRACTION_PROVIDER: str = ""
+    # Max tokens per extraction response
+    KG_EXTRACTOR_TOKEN_LIMIT: int = 4096
+    # Max validation retry attempts per chunk
+    KG_EXTRACTION_MAX_RETRIES: int = 2
+    # Cache TTL for extraction results (seconds, 0 = disabled)
+    KG_CACHE_TTL: int = 86400
+    # Enable extraction result cache
+    KG_ENABLE_CACHE: bool = True
+    # Human-in-the-loop gates for extraction
+    KG_HITL_ENABLED: bool = True
+    # Reranker model override for KG-enhanced search
+    KG_RERANKER_MODEL: str = ""
+    # Default entity types (comma-separated, used fallback when no org config)
+    KG_DEFAULT_ENTITY_TYPES: str = "person,project,product,decision,technology,team,document,concept,meeting,process,system,api_endpoint,repository,ticket,customer"
+    # Default relationship types (comma-separated)
+    KG_DEFAULT_RELATIONSHIP_TYPES: str = "works_on,leads,decided_by,mentions,uses,depends_on,contradicts,supersedes,related_to,owns,implements,documents,assigned_to,part_of"
+    # Retry config for LLM calls
+    KG_RETRY_MAX_ATTEMPTS: int = 3
+    KG_RETRY_BACKOFF_FACTOR: float = 2.0
+    # Cost tracking for extraction
+    KG_COST_PER_1K_INPUT_TOKENS: float = 0.0025
+    KG_COST_PER_1K_OUTPUT_TOKENS: float = 0.01
+
     # Document Parser
 
     # Google Drive (optional, for document ingestion via service account)

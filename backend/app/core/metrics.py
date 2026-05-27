@@ -169,6 +169,25 @@ agent_timeout_total = Counter(
     labelnames=["agent_type"],
 )
 
+# === KG Extraction Metrics (Phase 4) ===
+kg_extraction_tokens_total = Counter(
+    "synapse_kg_extraction_tokens_total",
+    "Total LLM tokens used for KG extraction by token type",
+    labelnames=["token_type"],  # input, output, total
+)
+
+kg_extraction_retries_total = Counter(
+    "synapse_kg_extraction_retries_total",
+    "Total KG extraction retries by reason",
+    labelnames=["reason"],  # validation_error, RateLimitError, etc.
+)
+
+kg_extraction_failures_total = Counter(
+    "synapse_kg_extraction_failures_total",
+    "Total KG extraction failures after retry exhaustion by reason",
+    labelnames=["reason"],
+)
+
 # === Cost Tracking ===
 rag_query_cost_total = Counter(
     "synapse_rag_query_cost_total",
@@ -203,6 +222,9 @@ def register_custom_metrics() -> None:
         knowledge_graph_entities_total,
         knowledge_graph_relationships_total,
         kg_extraction_latency_seconds,
+        kg_extraction_tokens_total,
+        kg_extraction_retries_total,
+        kg_extraction_failures_total,
         rag_retrieval_latency_seconds,
         rag_query_cost_total,
         rag_reranker_latency_seconds,
