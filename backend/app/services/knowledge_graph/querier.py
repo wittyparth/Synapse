@@ -29,6 +29,7 @@ from app.core.metrics import (
 from app.db.models.entity import GraphEntity
 from app.db.models.relationship import GraphRelationship
 from app.repositories import entity_repo
+from app.schemas.knowledge_graph import EntityRead, RelationshipRead
 from app.services.knowledge_graph.cache import GraphQueryCache
 
 logger = logging.getLogger(__name__)
@@ -599,41 +600,15 @@ class GraphQuerier:
 
 
 # ---------------------------------------------------------------------------
-# Serialization helpers
+# Serialization helpers — Pydantic-based (single source of truth)
 # ---------------------------------------------------------------------------
 
 
 def _entity_to_dict(entity: GraphEntity) -> dict[str, Any]:
-    """Convert a GraphEntity ORM instance to a JSON-safe dict."""
-    return {
-        "id": str(entity.id),
-        "name": entity.name,
-        "entity_type": entity.entity_type,
-        "description": entity.description,
-        "normalized_name": entity.normalized_name,
-        "properties": entity.properties,
-        "source_document_ids": entity.source_document_ids,
-        "extraction_confidence": entity.extraction_confidence,
-        "version": entity.version,
-        "is_current": entity.is_current,
-        "valid_from": entity.valid_from.isoformat() if entity.valid_from else None,
-        "valid_until": entity.valid_until.isoformat() if entity.valid_until else None,
-        "created_at": entity.created_at.isoformat() if entity.created_at else None,
-        "updated_at": entity.updated_at.isoformat() if entity.updated_at else None,
-    }
+    """Serialize a GraphEntity ORM instance via EntityRead schema."""
+    return EntityRead.model_validate(entity).model_dump(mode="json")
 
 
 def _relationship_to_dict(rel: GraphRelationship) -> dict[str, Any]:
-    """Convert a GraphRelationship ORM instance to a JSON-safe dict."""
-    return {
-        "id": str(rel.id),
-        "source_entity_id": str(rel.source_entity_id),
-        "target_entity_id": str(rel.target_entity_id),
-        "relationship_type": rel.relationship_type,
-        "description": rel.description,
-        "properties": rel.properties,
-        "source_document_ids": rel.source_document_ids,
-        "extraction_confidence": rel.extraction_confidence,
-        "is_current": rel.is_current,
-        "created_at": rel.created_at.isoformat() if rel.created_at else None,
-    }
+    """Serialize a GraphRelationship ORM instance via RelationshipRead schema."""
+    return RelationshipRead.model_validate(rel).model_dump(mode="json")
