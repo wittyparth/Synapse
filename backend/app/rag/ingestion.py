@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from app.rag.documents import DocumentProcessor
-from app.rag.models import Document, IngestionResult, IngestionStatus
+from app.rag.models import Document, DocumentInfo, IngestionResult, IngestionStatus
 from app.rag.vectorstore import BaseVectorStore
 
 logger = logging.getLogger(__name__)
@@ -52,34 +52,33 @@ class IngestionService:
                 logger.warning(f"Webhook event dispatch failed: {e}")
 
     async def _find_existing_by_source(self, collection_name: str, source_path: str) -> str | None:
-        """Find an existing document by source_path.
+        """Find an existing document by source_path using filtered Qdrant scroll.
 
         Returns the document_id if found, None otherwise.
         """
         try:
-            docs = await self.store.get_documents(collection_name)
-            for doc in docs:
-                meta = doc.additional_info or {}
-                if meta.get("source_path") == source_path:
-                    return doc.document_id
-                # Also check top-level metadata fields
-                # (source_path is stored in metadata dict per chunk)
+            doc = await self.store.find_document_by_field(
+                collection_name, "metadata.source_path", source_path
+            )
+            if doc is not None:
+                return doc.document_id
             # Fallback: check filename match
-            for doc in docs:
-                if doc.filename and doc.filename == Path(source_path).name:
-                    return doc.document_id
+            filename = Path(source_path).name
+            doc = await self.store.find_document_by_field(
+                collection_name, "metadata.filename", filename
+            )
+            return doc.document_id if doc is not None else None
         except Exception:
             pass
         return None
 
     async def _find_existing_by_hash(self, collection_name: str, content_hash: str) -> str | None:
-        """Find an existing document by content hash (exact duplicate check)."""
+        """Find an existing document by content hash using filtered Qdrant scroll."""
         try:
-            docs = await self.store.get_documents(collection_name)
-            for doc in docs:
-                meta = doc.additional_info or {}
-                if meta.get("content_hash") == content_hash:
-                    return doc.document_id
+            doc = await self.store.find_document_by_field(
+                collection_name, "metadata.content_hash", content_hash
+            )
+            return doc.document_id if doc is not None else None
         except Exception:
             pass
         return None
@@ -166,15 +165,13 @@ class IngestionService:
         return await self._find_existing_by_source(collection_name, source_path)
 
     async def get_existing_hash(self, collection_name: str, source_path: str) -> str | None:
-        """Get content_hash of existing document by source_path."""
-        doc_id = await self._find_existing_by_source(collection_name, source_path)
-        if not doc_id:
-            return None
+        """Get content_hash of existing document by source_path using filtered scroll."""
         try:
-            docs = await self.store.get_documents(collection_name)
-            for doc in docs:
-                if doc.document_id == doc_id and doc.additional_info:
-                    return doc.additional_info.get("content_hash")
+            doc_info = await self.store.find_document_by_field(
+                collection_name, "metadata.source_path", source_path
+            )
+            if doc_info and doc_info.additional_info:
+                return doc_info.additional_info.get("content_hash")
         except Exception:
             pass
         return None

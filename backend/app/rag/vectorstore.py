@@ -51,6 +51,12 @@ class BaseVectorStore(ABC):
     async def get_documents(self, collection_name: str) -> list[DocumentInfo]:
         """Returns list of unique documents in a collection."""
 
+    @abstractmethod
+    async def find_document_by_field(
+        self, collection_name: str, field: str, value: str
+    ) -> DocumentInfo | None:
+        """Finds a single document by a payload field match. Uses Qdrant scroll + filter (O(1) with index)."""
+
     async def get_document_list(self, collection_name: str) -> RAGDocumentList:
         """Returns documents as API-ready list response."""
         docs = await self.get_documents(collection_name)
@@ -88,11 +94,13 @@ class BaseVectorStore(ABC):
         self, chunk: "DocumentPageChunk", document: Document
     ) -> dict[str, Any]:
         """Build metadata dict for a chunk."""
-        meta = {
+        meta: dict[str, Any] = {
             "page_num": chunk.page_num,
             "chunk_num": chunk.chunk_num,
             **document.metadata.model_dump(),
         }
+        if chunk.parent_id:
+            meta["parent_id"] = chunk.parent_id
         return meta
 
     def _sanitize_id(self, document_id: str) -> str:
@@ -151,6 +159,8 @@ from qdrant_client.models import (
 )
 
 from app.core.config import settings as app_settings
+from app.core.metrics import rag_query_latency_seconds as METRIC_RAG_QUERY_LATENCY
+from app.core.metrics import rag_retrieved_chunks_total as METRIC_RAG_CHUNKS_RETRIEVED
 from app.rag.config import RAGSettings
 from app.rag.embeddings import EmbeddingService
 
@@ -212,7 +222,7 @@ class QdrantVectorStore(BaseVectorStore):
         await self._ensure_collection(collection_name)
         if not document.chunked_pages:
             raise ValueError("Document has no chunked pages.")
-        vectors = self.embedder.embed_document(document)
+        vectors = await self.embedder.aembed_document(document)
         points = []
         for i, chunk in enumerate(document.chunked_pages):
             if collection_name.endswith("_documents"):
@@ -237,6 +247,37 @@ class QdrantVectorStore(BaseVectorStore):
                 )
             )
         await self.client.upsert(collection_name=collection_name, points=points)
+
+        # Store parent chunks if present (parent-child chunking)
+        if document.parent_chunks:
+            parent_collection = f"{collection_name.rstrip('_documents')}_parents"
+            await self._ensure_collection(parent_collection)
+            parent_texts = [pc.chunk_content for pc in document.parent_chunks]
+            parent_vectors = await self.embedder.provider.aembed_queries(parent_texts)
+            parent_points = []
+            for j, parent_chunk in enumerate(document.parent_chunks):
+                if parent_collection.endswith("_parents"):
+                    pv = {
+                        "dense": parent_vectors[j],
+                        "sparse": QdrantDocument(
+                            text=parent_chunk.chunk_content,
+                            model="qdrant/bm25"
+                        )
+                    }
+                else:
+                    pv = parent_vectors[j]
+                parent_points.append(
+                    PointStruct(
+                        id=parent_chunk.chunk_id,
+                        vector=pv,
+                        payload={
+                            "content": parent_chunk.chunk_content,
+                            "parent_doc_id": parent_chunk.parent_doc_id,
+                            "metadata": self._build_chunk_metadata(parent_chunk, document),
+                        },
+                    )
+                )
+            await self.client.upsert(collection_name=parent_collection, points=parent_points)
 
     async def keyword_search(
         self, collection_name: str, query: str, limit: int = 100
@@ -264,6 +305,10 @@ class QdrantVectorStore(BaseVectorStore):
             for r in records
         ]
 
+    async def _embed_query(self, query: str) -> list[float]:
+        """Embed query using async embedding service."""
+        return await self.embedder.aembed_query(query)
+
     async def search(
         self,
         collection_name: str,
@@ -283,8 +328,15 @@ class QdrantVectorStore(BaseVectorStore):
                     must=[FieldCondition(key="parent_doc_id", match=MatchValue(value=m.group(1)))]
                 )
 
-        if collection_name.endswith("_documents"):
-            query_vector = self.embedder.embed_query(query)
+        import time
+        start = time.monotonic()
+
+        collection_has_sparse = collection_name.endswith("_documents")
+        is_hybrid = collection_has_sparse and self.settings.enable_hybrid_search
+
+        query_vector = await self._embed_query(query)
+
+        if collection_has_sparse:
             try:
                 response = await self.client.query_points(
                     collection_name=collection_name,
@@ -321,13 +373,17 @@ class QdrantVectorStore(BaseVectorStore):
                     query_filter=qdrant_filter,
                 )
         else:
-            query_vector = self.embedder.embed_query(query)
             hits = await self.client.search(
                 collection_name=collection_name,
                 query_vector=query_vector,
                 limit=limit,
                 query_filter=qdrant_filter,
             )
+
+        duration = time.monotonic() - start
+        METRIC_RAG_QUERY_LATENCY.labels(collection=collection_name, hybrid=str(is_hybrid)).observe(duration)
+        METRIC_RAG_CHUNKS_RETRIEVED.labels(collection=collection_name).observe(len(hits))
+
         return [
             SearchResult(
                 content=hit.payload.get("content", ""),
@@ -373,6 +429,32 @@ class QdrantVectorStore(BaseVectorStore):
             for r in records
         ]
         return self._group_documents(results)
+
+    async def find_document_by_field(
+        self, collection_name: str, field: str, value: str
+    ) -> DocumentInfo | None:
+        """Finds a single document by a payload field match using Qdrant scroll + filter."""
+        await self._ensure_collection(collection_name)
+        filter_ = Filter(
+            must=[FieldCondition(key=field, match=MatchValue(value=value))]
+        )
+        records, _ = await self.client.scroll(
+            collection_name=collection_name,
+            limit=10,
+            with_payload=True,
+            scroll_filter=filter_,
+        )
+        if not records:
+            return None
+        results_list = [
+            {
+                "parent_doc_id": r.payload.get("parent_doc_id"),
+                "metadata": r.payload.get("metadata", {}),
+            }
+            for r in records
+        ]
+        grouped = self._group_documents(results_list)
+        return grouped[0] if grouped else None
 
     async def list_collections(self) -> list[str]:
         collections = await self.client.get_collections()

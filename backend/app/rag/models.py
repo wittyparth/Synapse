@@ -24,6 +24,7 @@ class DocumentPageChunk(DocumentPage):
     chunk_content: str
     chunk_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     chunk_num: int = 0
+    parent_id: str | None = None  # For parent-child chunking: ID of parent chunk
 
 
 class DocumentMetadata(BaseModel):
@@ -43,6 +44,7 @@ class Document(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     pages: list[DocumentPage]
     chunked_pages: list[DocumentPageChunk] | None = None
+    parent_chunks: list[DocumentPageChunk] | None = None  # Parent chunks for parent-child chunking
     metadata: DocumentMetadata
 
     @computed_field  # type: ignore[prop-decorator]

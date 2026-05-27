@@ -54,14 +54,29 @@ connector_items_synced_total = Counter(
 rag_query_latency_seconds = Histogram(
     "synapse_rag_query_latency_seconds",
     "RAG query latency in seconds",
-    labelnames=["has_answer"],
+    labelnames=["collection", "hybrid"],
     buckets=(0.1, 0.5, 1.0, 2.0, 5.0, 10.0, float("inf")),
 )
 
 rag_retrieved_chunks_total = Histogram(
     "synapse_rag_retrieved_chunks_total",
     "Number of chunks retrieved per query",
+    labelnames=["collection"],
     buckets=(1, 3, 5, 10, 20, 50),
+)
+
+# === Cache Metrics ===
+
+rag_cache_hit_total = Counter(
+    "synapse_rag_cache_hit_total",
+    "Total RAG cache hits by cache type",
+    labelnames=["cache"],  # embedding, search, reranker
+)
+
+rag_cache_miss_total = Counter(
+    "synapse_rag_cache_miss_total",
+    "Total RAG cache misses by cache type",
+    labelnames=["cache"],  # embedding, search, reranker
 )
 
 # === Eval Metrics ===
@@ -122,6 +137,13 @@ rag_retrieval_latency_seconds = Histogram(
     buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, float("inf")),
 )
 
+rag_reranker_latency_seconds = Histogram(
+    "synapse_rag_reranker_latency_seconds",
+    "Reranker latency in seconds by provider",
+    labelnames=["provider"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, float("inf")),
+)
+
 webhook_delivery_duration_seconds = Histogram(
     "synapse_webhook_delivery_duration_seconds",
     "Webhook delivery HTTP request duration",
@@ -147,6 +169,13 @@ agent_timeout_total = Counter(
     labelnames=["agent_type"],
 )
 
+# === Cost Tracking ===
+rag_query_cost_total = Counter(
+    "synapse_rag_query_cost_total",
+    "Estimated cumulative query cost in USD",
+    labelnames=["organization_id"],
+)
+
 
 def register_custom_metrics() -> None:
     """Ensure all custom metrics are registered at startup.
@@ -165,6 +194,8 @@ def register_custom_metrics() -> None:
         connector_items_synced_total,
         rag_query_latency_seconds,
         rag_retrieved_chunks_total,
+        rag_cache_hit_total,
+        rag_cache_miss_total,
         eval_run_counter,
         eval_metric_gauge,
         staleness_score_gauge,
@@ -173,6 +204,8 @@ def register_custom_metrics() -> None:
         knowledge_graph_relationships_total,
         kg_extraction_latency_seconds,
         rag_retrieval_latency_seconds,
+        rag_query_cost_total,
+        rag_reranker_latency_seconds,
         webhook_delivery_duration_seconds,
         onboarding_path_generation_seconds,
         circuit_breaker_open_total,

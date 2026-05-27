@@ -288,8 +288,49 @@ class Settings(BaseSettings):
     RERANKER_PROVIDER: str = "cross-encoder"  # cohere or cross-encoder
     RERANKER_MODEL: str = "BAAI/bge-reranker-v2-m3"
     COHERE_API_KEY: str = ""
+    RERANKER_BATCH_SIZE: int = 32  # Batch size for cross-encoder scoring
     # HuggingFace token (optional, for unthrottled model downloads)
     HF_TOKEN: str = ""
+
+    # === Caching (Embedding & Search) ===
+    RAG_ENABLE_EMBEDDING_CACHE: bool = True
+    RAG_ENABLE_SEARCH_CACHE: bool = True
+    RAG_ENABLE_RERANKER_CACHE: bool = True
+    RAG_CACHE_TTL_EMBEDDING: int = 86400  # 24h — embeddings never change
+    RAG_CACHE_TTL_SEARCH: int = 300  # 5min — short-lived for repeated queries
+    RAG_CACHE_LRU_EMBEDDING_SIZE: int = 10000
+    RAG_CACHE_LRU_SEARCH_SIZE: int = 1000
+    RAG_CACHE_LRU_RERANKER_SIZE: int = 500
+
+    # === Query Transformation ===
+    RAG_ENABLE_HYDE: bool = False  # Hypothetical Document Embedding (experimental)
+    RAG_HYDE_CONFIDENCE_THRESHOLD: float = 0.8  # Only apply HyDE when intent confidence < this
+
+    # === MMR Diversity ===
+    RAG_ENABLE_MMR: bool = False  # Maximum Marginal Relevance diversity reranking
+    RAG_MMR_LAMBDA: float = 0.7  # 0=full diversity, 1=full relevance
+
+    # === Query Guardrails ===
+    RAG_MAX_QUERY_LENGTH: int = 500  # Max query characters
+    RAG_MAX_INPUT_TOKENS: int = 4000  # Token budget for query + context
+    RAG_RATE_LIMIT_QUERIES: int = 60  # Max queries per minute per org
+    RAG_MULTI_HOP_MAX_QUESTIONS: int = 3  # Max sub-questions for multi-hop
+
+    # === Context Compression ===
+    RAG_ENABLE_CONTEXT_COMPRESSION: bool = False  # LLM-based compression of retrieved docs
+
+    # === Parent-Child Chunking ===
+    RAG_ENABLE_PARENT_CHILD_CHUNKING: bool = False
+    RAG_PARENT_CHUNK_SIZE: int = 2048
+    RAG_CHILD_CHUNK_SIZE: int = 256
+
+    # === Embedding Batching ===
+    AI_EMBEDDING_BATCH_SIZE: int = 20  # Batch size for embedding API calls
+
+    # === Cost Tracking ===
+    RAG_COST_PER_1K_INPUT_TOKENS: float = 0.0025  # $ per 1k input tokens (gpt-4o-mini)
+    RAG_COST_PER_1K_OUTPUT_TOKENS: float = 0.01  # $ per 1k output tokens
+    RAG_COST_PER_1K_EMBEDDING_TOKENS: float = 0.00002  # $ per 1k embedding tokens (3-small)
 
     # Document Parser
 
@@ -343,8 +384,33 @@ class Settings(BaseSettings):
                 provider=self.RERANKER_PROVIDER,
                 model=self.RERANKER_MODEL,
             ),
+            reranker_batch_size=self.RERANKER_BATCH_SIZE,
             document_parser=DocumentParser(),
             pdf_parser=pdf_parser,
+            enable_embedding_cache=self.RAG_ENABLE_EMBEDDING_CACHE,
+            enable_search_cache=self.RAG_ENABLE_SEARCH_CACHE,
+            enable_reranker_cache=self.RAG_ENABLE_RERANKER_CACHE,
+            cache_ttl_embedding=self.RAG_CACHE_TTL_EMBEDDING,
+            cache_ttl_search=self.RAG_CACHE_TTL_SEARCH,
+            cache_lru_embedding_size=self.RAG_CACHE_LRU_EMBEDDING_SIZE,
+            cache_lru_search_size=self.RAG_CACHE_LRU_SEARCH_SIZE,
+            cache_lru_reranker_size=self.RAG_CACHE_LRU_RERANKER_SIZE,
+            enable_hyde=self.RAG_ENABLE_HYDE,
+            hyde_confidence_threshold=self.RAG_HYDE_CONFIDENCE_THRESHOLD,
+            enable_mmr=self.RAG_ENABLE_MMR,
+            mmr_lambda=self.RAG_MMR_LAMBDA,
+            max_query_length=self.RAG_MAX_QUERY_LENGTH,
+            max_input_tokens=self.RAG_MAX_INPUT_TOKENS,
+            rate_limit_queries=self.RAG_RATE_LIMIT_QUERIES,
+            multi_hop_max_questions=self.RAG_MULTI_HOP_MAX_QUESTIONS,
+            enable_context_compression=self.RAG_ENABLE_CONTEXT_COMPRESSION,
+            enable_parent_child_chunking=self.RAG_ENABLE_PARENT_CHILD_CHUNKING,
+            parent_chunk_size=self.RAG_PARENT_CHUNK_SIZE,
+            child_chunk_size=self.RAG_CHILD_CHUNK_SIZE,
+            embedding_batch_size=self.AI_EMBEDDING_BATCH_SIZE,
+            cost_per_1k_input_tokens=self.RAG_COST_PER_1K_INPUT_TOKENS,
+            cost_per_1k_output_tokens=self.RAG_COST_PER_1K_OUTPUT_TOKENS,
+            cost_per_1k_embedding_tokens=self.RAG_COST_PER_1K_EMBEDDING_TOKENS,
         )
 
 

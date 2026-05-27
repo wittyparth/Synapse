@@ -11,6 +11,7 @@ import os
 import time
 from abc import ABC, abstractmethod
 
+from app.core.metrics import rag_reranker_latency_seconds as METRIC_RERANKER_LATENCY
 from app.rag.config import RAGSettings
 from app.rag.models import SearchResult
 
@@ -121,9 +122,9 @@ class CohereReranker(BaseReranker):
         documents = [result.content for result in results]
 
         try:
-            print(
-                f"[RERANKER] Calling Cohere API for {len(documents)} documents, "
-                f"query: '{query[:50]}...', top_k: {top_k}"
+            logger.info(
+                "Calling Cohere API for %d documents, query: '%.50s...', top_k: %d",
+                len(documents), query, top_k,
             )
 
             start_time = time.time()
@@ -402,9 +403,9 @@ class RerankService:
             logger.debug("[RERANKER] No reranker configured, returning original results")
             return results[:top_k]
 
-        print(
-            f"[RERANKER] Starting reranking with {self._reranker.name}, "
-            f"query: '{query[:50]}...', results: {len(results)}, top_k: {top_k}"
+        logger.info(
+            "Starting reranking with %s, query: '%.50s...', results: %d, top_k: %d",
+            self._reranker.name, query, len(results), top_k,
         )
 
         # Log pre-reranking scores
@@ -414,7 +415,10 @@ class RerankService:
                 f"content='{r.content[:50]}...'"
             )
 
+        rerank_start = time.perf_counter()
         reranked = await self._reranker.rerank(query, results, top_k)
+        rerank_elapsed = time.perf_counter() - rerank_start
+        METRIC_RERANKER_LATENCY.labels(provider=self._reranker.name).observe(rerank_elapsed)
 
         # Log post-reranking scores
         for i, r in enumerate(reranked[:5]):

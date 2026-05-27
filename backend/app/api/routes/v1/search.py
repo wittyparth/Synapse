@@ -28,7 +28,9 @@ from app.api.deps import (
     EmbeddingSvc,
     VectorStoreSvc,
 )
-from app.core.exceptions import AuthorizationError, NotFoundError
+from app.core.config import settings
+from app.core.exceptions import AuthorizationError, BadRequestError, NotFoundError
+from app.core.metrics import rag_query_cost_total as METRIC_QUERY_COST
 from app.core.permissions import require_permission
 from app.db.models.analytics import SearchQueryLog
 from app.schemas.search import (
@@ -43,6 +45,27 @@ from app.schemas.search import (
 )
 
 router = APIRouter()
+
+# Rough token estimation: ~4 chars per token for English text
+_ESTIMATED_COST_PER_TOKEN = 0.000003  # $3 per million tokens (GPT-4o-mini)
+
+
+def _estimate_tokens(text: str) -> int:
+    return max(1, len(text) // 4)
+
+
+def _validate_query(query: str) -> None:
+    """Query guardrails: length check and token budget estimation."""
+    rag_settings = settings.rag
+    if len(query) > rag_settings.max_query_length:
+        raise BadRequestError(
+            f"Query too long ({len(query)} chars, max {rag_settings.max_query_length})"
+        )
+    estimated_tokens = int(len(query.split()) * 1.3) + len(query)
+    if estimated_tokens > rag_settings.max_input_tokens:
+        raise BadRequestError(
+            f"Query exceeds token budget (estimated {estimated_tokens}, max {rag_settings.max_input_tokens})"
+    )
 
 
 @router.post("/ask", response_model=SearchResponse)
@@ -59,6 +82,8 @@ async def ask_question(
     """Submit a natural language question and get an LLM-synthesized answer with citations."""
     await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
 
+    _validate_query(body.query)
+
     import time
     start_time = time.perf_counter()
 
@@ -66,14 +91,15 @@ async def ask_question(
 
     match body.mode:
         case SearchMode.MULTI_HOP:
-            documents = await multi_hop.search(body.query, organization_id)
+            documents = await multi_hop.search(body.query, organization_id, use_compression=body.use_compression)
         case SearchMode.HYBRID:
-            documents = await hybrid_search.search(body.query, organization_id)
+            documents = await hybrid_search.search(body.query, organization_id, use_compression=body.use_compression)
         case _:
             documents = await retrieval.retrieve(
                 query=body.query,
                 collection_name=collection,
                 limit=8,
+                use_compression=body.use_compression,
             )
 
     from app.repositories import entity_repo
@@ -99,16 +125,21 @@ async def ask_question(
 
     duration_ms = int((time.perf_counter() - start_time) * 1000)
 
-    # Log the query to the database
+    answer_text = result.get("answer", "")
+    estimated_tokens = _estimate_tokens(answer_text) + _estimate_tokens(body.query)
+    estimated_cost = estimated_tokens * _ESTIMATED_COST_PER_TOKEN
+
     log_entry = SearchQueryLog(
         organization_id=organization_id,
         user_id=user.id,
         query_text=body.query,
         result_count=len(documents),
         response_time_ms=duration_ms,
+        token_count=estimated_tokens,
         has_answer=bool(result.get("answer")),
     )
     db.add(log_entry)
+    METRIC_QUERY_COST.labels(organization_id=str(organization_id)).inc(estimated_cost)
 
     return SearchResponse(
         query=body.query,
@@ -134,6 +165,7 @@ async def ask_question_stream(
     body: SearchRequest,
     retrieval: RetrievalSvc,
     hybrid_search: HybridSearchSvc,
+    multi_hop: MultiHopRetrieverSvc,
     llm: LLMClientDeps,
     organization_id: OrgID = None,
 ) -> AsyncIterable[ServerSentEvent]:
@@ -144,19 +176,24 @@ async def ask_question_stream(
     """
     await require_permission(db, user.id, organization_id, "knowledge_graph", "read")
 
+    _validate_query(body.query)
+
     import time
     start_time = time.perf_counter()
 
     collection = f"org_{organization_id}_documents"
 
     match body.mode:
+        case SearchMode.MULTI_HOP:
+            documents = await multi_hop.search(body.query, organization_id, use_compression=body.use_compression)
         case SearchMode.HYBRID:
-            documents = await hybrid_search.search(body.query, organization_id)
+            documents = await hybrid_search.search(body.query, organization_id, use_compression=body.use_compression)
         case _:
             documents = await retrieval.retrieve(
                 query=body.query,
                 collection_name=collection,
                 limit=8,
+                use_compression=body.use_compression,
             )
 
     from app.repositories import entity_repo
@@ -176,28 +213,36 @@ async def ask_question_stream(
 
     duration_ms = int((time.perf_counter() - start_time) * 1000)
 
-    # Log the query to the database
+    from app.services.query_reasoning import AnswerSynthesizer
+
+    synthesizer = AnswerSynthesizer(llm)
+    event_id = 0
+    full_answer = ""
+    async for event in synthesizer.synthesize_stream(body.query, documents, graph_entities):
+        event_id += 1
+        if event["type"] == "token":
+            full_answer += event["data"]
+        elif event["type"] == "done":
+            full_answer = event["data"].get("answer", full_answer)
+        yield ServerSentEvent(
+            raw_data=event["data"] if isinstance(event["data"], str) else json.dumps(event["data"]),
+            event=event["type"],
+            id=str(event_id),
+        )
+
+    estimated_tokens = _estimate_tokens(full_answer) + _estimate_tokens(body.query)
+    estimated_cost = estimated_tokens * _ESTIMATED_COST_PER_TOKEN
     log_entry = SearchQueryLog(
         organization_id=organization_id,
         user_id=user.id,
         query_text=body.query,
         result_count=len(documents),
         response_time_ms=duration_ms,
-        has_answer=True,
+        token_count=estimated_tokens,
+        has_answer=bool(full_answer.strip()),
     )
     db.add(log_entry)
-
-    from app.services.query_reasoning import AnswerSynthesizer
-
-    synthesizer = AnswerSynthesizer(llm)
-    event_id = 0
-    async for event in synthesizer.synthesize_stream(body.query, documents, graph_entities):
-        event_id += 1
-        yield ServerSentEvent(
-            raw_data=event["data"] if isinstance(event["data"], str) else json.dumps(event["data"]),
-            event=event["type"],
-            id=str(event_id),
-        )
+    METRIC_QUERY_COST.labels(organization_id=str(organization_id)).inc(estimated_cost)
 
 
 @router.get("/suggest", response_model=SuggestResponse)

@@ -29,6 +29,10 @@ class SearchRequest(BaseSchema):
             "multi_hop (decompose complex queries into sub-questions)"
         ),
     )
+    use_compression: bool = Field(
+        default=False,
+        description="Whether to compress retrieved chunks using LLM for relevance",
+    )
 
 
 class SearchCitation(BaseSchema):

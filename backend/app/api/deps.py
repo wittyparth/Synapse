@@ -4,8 +4,11 @@ Dependency injection factories for services, repositories, and authentication.
 """
 # ruff: noqa: I001 - Imports structured for Jinja2 template conditionals
 
+import logging
 from typing import Annotated
 from uuid import UUID
+
+logger = logging.getLogger(__name__)
 
 from fastapi import Depends
 from fastapi.security import OAuth2PasswordBearer
@@ -461,6 +464,7 @@ ValidAPIKey = Annotated[str, Depends(verify_api_key)]
 
 # === RAG Service Dependencies ===
 
+from app.rag.cache import RAGCache
 from app.rag.embeddings import EmbeddingService
 from app.rag.ingestion import IngestionService
 from app.rag.documents import DocumentProcessor
@@ -469,20 +473,28 @@ from app.core.config import settings
 from app.rag.retrieval import RetrievalService
 from app.rag.vectorstore import QdrantVectorStore
 from app.services.query_reasoning import (
-    AnswerSynthesizer,
-    GraphEnhancedRetriever,
+    # AnswerSynthesizer — imported directly in search.py
+    # GraphEnhancedRetriever — DI removed until Plan 06 (see below)
     HybridSearchService,
     MultiHopRetriever,
     RerankerProtocol,
 )
-from app.services.knowledge_graph.extractor import EntityExtractor
+# from app.services.knowledge_graph.extractor import EntityExtractor  # unused
 
 
-def get_embedding_service(request: Request) -> EmbeddingService:
+def get_rag_cache(redis: Redis) -> RAGCache:
+    """Create RAGCache instance wired to Redis."""
+    return RAGCache(redis=redis)
+
+
+RAGCacheDeps = Annotated[RAGCache, Depends(get_rag_cache)]
+
+
+def get_embedding_service(request: Request, cache: RAGCacheDeps) -> EmbeddingService:
     """Get embedding service from lifespan state or create new if not available."""
     if request and hasattr(request.state, "embedding_service"):
         return request.state.embedding_service  # type: ignore[no-any-return]
-    return EmbeddingService(settings=settings.rag)
+    return EmbeddingService(settings=settings.rag, cache=cache)
 
 
 # Type Alias for the Embedder
@@ -501,15 +513,19 @@ def get_vectorstore(request: Request, embedder: EmbeddingSvc) -> BaseVectorStore
 VectorStoreSvc = Annotated[BaseVectorStore, Depends(get_vectorstore)]
 
 
-def get_retrieval_service(vector_store: VectorStoreSvc) -> RetrievalService:
-    """Create RetrievalService instance."""
-    from app.rag.reranker import RerankService
+def get_retrieval_service(request: Request, vector_store: VectorStoreSvc, cache: RAGCacheDeps) -> RetrievalService:
+    """Create RetrievalService instance — uses cached RerankService from lifespan state."""
+    if request and hasattr(request.state, "rerank_service"):
+        rerank_service = request.state.rerank_service  # type: ignore[no-any-return]
+    else:
+        from app.rag.reranker import RerankService
 
-    rerank_service = RerankService(settings=settings.rag)
+        rerank_service = RerankService(settings=settings.rag)
     return RetrievalService(
         vector_store=vector_store,
         settings=settings.rag,
         rerank_service=rerank_service,
+        cache=cache,
     )
 
 
@@ -531,7 +547,7 @@ def get_ingestion_service(
 ) -> IngestionService:
     """Create IngestionService instance."""
 
-    # Wire webhook dispatch for RAG events
+    # Wire webhook dispatch + Redis pub/sub for RAG events
     async def on_rag_event(event: str, data: dict):
         from app.services.webhook import WebhookService
 
@@ -539,6 +555,23 @@ def get_ingestion_service(
         if db:
             webhook_service = WebhookService(db)
             await webhook_service.dispatch_event(event, data)
+
+        # Publish to Redis pub/sub for SSE consumption
+        import json
+
+        import redis.asyncio as aioredis  # type: ignore[no-untyped-call]
+
+        try:
+            r = aioredis.from_url(
+                f"redis://{settings.REDIS_HOST}:{settings.REDIS_PORT}/{settings.REDIS_DB}"
+            )
+            await r.publish(
+                "rag_status",
+                json.dumps({"event": event, "data": data}),
+            )
+            await r.aclose()
+        except Exception:
+            logger.exception("Failed to publish RAG event to Redis")
 
     return IngestionService(processor=processor, vector_store=vector_store, on_event=on_rag_event)
 
@@ -576,6 +609,7 @@ def get_hybrid_search_service(
         reranker=cast("RerankerProtocol", reranker),
         llm=llm,
         redis=redis,
+        settings=settings.rag,
     )
 
 
@@ -593,21 +627,7 @@ def get_multi_hop_retriever(
 MultiHopRetrieverSvc = Annotated["MultiHopRetriever", Depends(get_multi_hop_retriever)]
 
 
-def get_graph_enhanced_retriever(
-    hybrid_search: HybridSearchSvc,
-    multi_hop: MultiHopRetrieverSvc,
-    llm: LLMClientDeps,
-) -> GraphEnhancedRetriever:
-    """Create a GraphEnhancedRetriever that combines vector search with graph traversal."""
-    synthesizer = AnswerSynthesizer(llm)
-    entity_extractor = EntityExtractor()
-    return GraphEnhancedRetriever(
-        hybrid_search=hybrid_search,
-        multi_hop=multi_hop,
-        synthesizer=synthesizer,
-        entity_extractor=entity_extractor,
-        graph_querier=None,
-    )
-
-
-GraphEnhancedRetrieverSvc = Annotated[GraphEnhancedRetriever, Depends(get_graph_enhanced_retriever)]
+# GraphEnhancedRetriever DI removed until KG Querier (Plan 06) is implemented.
+# The class itself (app.services.query_reasoning.GraphEnhancedRetriever) accepts
+# graph_querier=None only when the querier is not yet available and handles it
+# gracefully via hasattr checks. Do NOT inject here until a real GraphQuerier exists.

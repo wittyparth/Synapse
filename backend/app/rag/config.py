@@ -183,6 +183,7 @@ class RAGSettings(BaseModel):
     embeddings_config: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     # Reranker
     reranker_config: RerankerConfig = Field(default_factory=RerankerConfig)
+    reranker_batch_size: int = 32
 
     # Parsers
     document_parser: DocumentParser = Field(default_factory=DocumentParser)
@@ -190,3 +191,43 @@ class RAGSettings(BaseModel):
 
     # Sources
     gdrive_ingestion: bool = False
+
+    # Cache
+    enable_embedding_cache: bool = True
+    enable_search_cache: bool = True
+    enable_reranker_cache: bool = True
+    cache_ttl_embedding: int = 86400
+    cache_ttl_search: int = 300
+    cache_lru_embedding_size: int = 10000
+    cache_lru_search_size: int = 1000
+    cache_lru_reranker_size: int = 500
+
+    # Query transformation
+    enable_hyde: bool = False
+    hyde_confidence_threshold: float = 0.8
+
+    # MMR diversity
+    enable_mmr: bool = False
+    mmr_lambda: float = 0.7
+
+    # Guardrails
+    max_query_length: int = 500
+    max_input_tokens: int = 4000
+    rate_limit_queries: int = 60
+    multi_hop_max_questions: int = 3
+
+    # Context compression
+    enable_context_compression: bool = False
+
+    # Parent-child chunking
+    enable_parent_child_chunking: bool = False
+    parent_chunk_size: int = 2048
+    child_chunk_size: int = 256
+
+    # Embedding batching
+    embedding_batch_size: int = 20
+
+    # Cost tracking
+    cost_per_1k_input_tokens: float = 0.0025
+    cost_per_1k_output_tokens: float = 0.01
+    cost_per_1k_embedding_tokens: float = 0.00002

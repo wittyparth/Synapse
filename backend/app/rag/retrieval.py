@@ -6,6 +6,8 @@ import logging
 import time
 from abc import ABC, abstractmethod
 
+from app.core.metrics import rag_retrieval_latency_seconds as METRIC_RETRIEVAL_LATENCY
+from app.rag.cache import RAGCache
 from app.rag.config import RAGSettings
 from app.rag.models import SearchResult
 from app.rag.reranker import RerankService
@@ -108,6 +110,7 @@ class RetrievalService(BaseRetrievalService):
         vector_store: BaseVectorStore,
         settings: RAGSettings,
         rerank_service: RerankService | None = None,
+        cache: RAGCache | None = None,
     ):
         """Initialize the Milvus retrieval service.
 
@@ -115,10 +118,12 @@ class RetrievalService(BaseRetrievalService):
             vector_store: The vector store to query.
             settings: RAG configuration settings.
             rerank_service: Optional reranking service for improved results.
+            cache: Optional RAG cache for embedding/search/reranker caching.
         """
         self.store = vector_store
         self.settings = settings
         self.rerank_service = rerank_service
+        self.cache = cache
         self._reranker_enabled = rerank_service is not None and rerank_service.is_enabled
         self._hybrid_enabled = settings.enable_hybrid_search
 
@@ -133,6 +138,7 @@ class RetrievalService(BaseRetrievalService):
         dense_weight: float = 0.5,
         bm25_weight: float = 0.5,
         use_compression: bool = False,
+        org_id: str = "",
     ) -> list[SearchResult]:
         """Execute the retrieval pipeline: Vector Search + Reranking (optional) + Filtering.
 
@@ -146,12 +152,23 @@ class RetrievalService(BaseRetrievalService):
             dense_weight: Dense vector search weight.
             bm25_weight: BM25 sparse search weight.
             use_compression: Whether to compress results using LLM.
+            org_id: Organization ID for search result cache key.
 
         Returns:
             List of SearchResult objects sorted by relevance.
         """
         # Determine if we should actually use reranking
         should_rerank = use_reranker and self._reranker_enabled
+
+        # --- Cache lookup ---
+        if self.cache and org_id and self.settings.enable_search_cache:
+            cached = await self.cache.get_search_results(
+                org_id=org_id, query=query, mode="hybrid" if should_rerank else "vector",
+                collection=collection_name,
+            )
+            if cached is not None:
+                logger.info("[RETRIEVAL] Returning %d cached results", len(cached))
+                return cached
 
         # Fetch more results if reranking is enabled (reranker will reduce)
         # We fetch 3x results to give reranker room to pick best ones
@@ -246,10 +263,19 @@ class RetrievalService(BaseRetrievalService):
             final_results = await self.compress_documents(query, final_results)
 
         total_time = time.time() - start_time
+        mode_label = "hybrid" if should_rerank else "vector"
+        METRIC_RETRIEVAL_LATENCY.labels(mode=mode_label).observe(total_time)
         logger.info(
             f"[RETRIEVAL] Total retrieval time: {total_time:.3f}s, "
             f"returning {len(final_results)} results"
         )
+
+        # --- Cache store ---
+        if self.cache and org_id and self.settings.enable_search_cache and final_results:
+            await self.cache.set_search_results(
+                org_id=org_id, query=query, mode="hybrid" if should_rerank else "vector",
+                collection=collection_name, results=final_results,
+            )
 
         return final_results
 

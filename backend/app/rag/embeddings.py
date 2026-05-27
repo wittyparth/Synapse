@@ -12,16 +12,18 @@ via the ``EMBEDDING_PROVIDER`` env var:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
-from openai import OpenAI
+from openai import AsyncOpenAI
 
 from app.core.config import settings as app_settings
 from app.rag.config import RAGSettings
 
 if TYPE_CHECKING:
+    from app.rag.cache import RAGCache
     from app.rag.models import Document
 
 logger = logging.getLogger(__name__)
@@ -47,11 +49,19 @@ class BaseEmbeddingProvider(ABC):
 
     @abstractmethod
     def embed_queries(self, texts: list[str]) -> list[list[float]]:
-        """Embed a list of query texts."""
+        """Embed a list of query texts (sync)."""
 
     @abstractmethod
     def embed_document(self, document: Document) -> list[list[float]]:
-        """Embed all chunks of a document."""
+        """Embed all chunks of a document (sync)."""
+
+    async def aembed_queries(self, texts: list[str]) -> list[list[float]]:
+        """Async embed queries — default: run sync in executor."""
+        return await asyncio.to_thread(self.embed_queries, texts)
+
+    async def aembed_document(self, document: Document) -> list[list[float]]:
+        """Async embed document — default: run sync in executor."""
+        return await asyncio.to_thread(self.embed_document, document)
 
     def warmup(self) -> None:
         """Ensures the model is loaded and ready for inference. No-op by default."""
@@ -64,17 +74,17 @@ class BaseEmbeddingProvider(ABC):
 
 
 class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
-    """OpenAI embedding provider.
-
-    Reads ``OPENAI_API_KEY`` from the environment automatically.
-    """
 
     def __init__(self, model: str) -> None:
         super().__init__(model)
-        self.client = OpenAI()
+        self.client = AsyncOpenAI()
 
     def embed_queries(self, texts: list[str]) -> list[list[float]]:
         response = self.client.embeddings.create(model=self.model, input=texts)
+        return [data.embedding for data in response.data]
+
+    async def aembed_queries(self, texts: list[str]) -> list[list[float]]:
+        response = await self.client.embeddings.create(model=self.model, input=texts)
         return [data.embedding for data in response.data]
 
     def embed_document(self, document: Document) -> list[list[float]]:
@@ -82,6 +92,12 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
             doc.chunk_content if doc.chunk_content else "" for doc in (document.chunked_pages or [])
         ]
         return self.embed_queries(texts)
+
+    async def aembed_document(self, document: Document) -> list[list[float]]:
+        texts = [
+            doc.chunk_content if doc.chunk_content else "" for doc in (document.chunked_pages or [])
+        ]
+        return await self.aembed_queries(texts)
 
 
 # ---------------------------------------------------------------------------
@@ -114,11 +130,17 @@ class GeminiEmbeddingProvider(BaseEmbeddingProvider):
             return []
         return [e.values or [] for e in response.embeddings]
 
+    async def aembed_queries(self, texts: list[str]) -> list[list[float]]:
+        return await asyncio.to_thread(self.embed_queries, texts)
+
     def embed_document(self, document: Document) -> list[list[float]]:
         texts = [
             doc.chunk_content if doc.chunk_content else "" for doc in (document.chunked_pages or [])
         ]
         return self.embed_queries(texts)
+
+    async def aembed_document(self, document: Document) -> list[list[float]]:
+        return await asyncio.to_thread(self.embed_document, document)
 
 
 # ---------------------------------------------------------------------------
@@ -146,34 +168,30 @@ class OllamaEmbeddingProvider(BaseEmbeddingProvider):
         response = self.client.embed(model=self.model, input=texts)
         return [list(e) for e in (response.embeddings or [])]
 
+    async def aembed_queries(self, texts: list[str]) -> list[list[float]]:
+        return await asyncio.to_thread(self.embed_queries, texts)
+
     def embed_document(self, document: Document) -> list[list[float]]:
         texts = [
             doc.chunk_content if doc.chunk_content else "" for doc in (document.chunked_pages or [])
         ]
         return self.embed_queries(texts)
 
-    def warmup(self) -> None:
-        """Verify Ollama is reachable and the model exists."""
-        import ollama
+    async def aembed_document(self, document: Document) -> list[list[float]]:
+        return await asyncio.to_thread(self.embed_document, document)
 
+    def warmup(self) -> None:
+        import ollama
         try:
-            ollama.show(self.model)  # pyright: ignore[reportCallIssue, reportUnknownMemberType]
+            ollama.show(self.model)
             logger.info("Ollama model %r is available", self.model)
         except ollama.ResponseError as e:
             if e.status_code == 404:
-                logger.warning(
-                    "Ollama model %r not found. Pull it with: ollama pull %s",
-                    self.model,
-                    self.model,
-                )
+                logger.warning("Ollama model %r not found. Pull it with: ollama pull %s", self.model, self.model)
             else:
                 logger.warning("Ollama error checking model %r: %s", self.model, e)
         except Exception as e:
-            logger.warning(
-                "Ollama server unreachable (is it running?). Model=%r error=%s",
-                self.model,
-                e,
-            )
+            logger.warning("Ollama server unreachable. Model=%r error=%s", self.model, e)
 
 
 # ---------------------------------------------------------------------------
@@ -212,15 +230,18 @@ class EmbeddingService:
     ``EmbeddingsConfig`` (set via the ``EMBEDDING_PROVIDER`` env var).
     """
 
-    def __init__(self, settings: RAGSettings) -> None:
+    def __init__(self, settings: RAGSettings, cache: RAGCache | None = None) -> None:
         config = settings.embeddings_config
         self.expected_dim = config.dim
         self.provider = _select_provider(provider=config.provider, model=config.model)
+        self.cache = cache
+        self._enable_cache = settings.enable_embedding_cache
         logger.info(
-            "EmbeddingService: provider=%s model=%s dim=%d",
+            "EmbeddingService: provider=%s model=%s dim=%d cache=%s",
             config.provider,
             config.model,
             config.dim,
+            self._enable_cache,
         )
 
     def embed_query(self, query: str) -> list[float]:
@@ -232,6 +253,37 @@ class EmbeddingService:
             )
         return result
 
+    async def aembed_query(self, query: str) -> list[float]:
+        # Check embedding cache first
+        if self.cache and self._enable_cache:
+            cached = await self.cache.get_embedding(
+                provider=self.provider.__class__.__name__,
+                model=self.provider.model,
+                text=query,
+            )
+            if cached is not None:
+                return cached
+
+        # Fall through to the provider
+        results = await self.provider.aembed_queries([query])
+        if not results:
+            raise ValueError("Embedding provider returned empty result for query")
+        result = results[0]
+        if len(result) != self.expected_dim:
+            raise ValueError(
+                f"Embedding dimension mismatch: expected {self.expected_dim}, "
+                f"got {len(result)}. Check your embedding model configuration."
+            )
+        # Cache the result
+        if self.cache and self._enable_cache:
+            await self.cache.set_embedding(
+                provider=self.provider.__class__.__name__,
+                model=self.provider.model,
+                text=query,
+                embedding=result,
+            )
+        return result
+
     def embed_document(self, document: Document) -> list[list[float]]:
         results = self.provider.embed_document(document)
         if results and len(results[0]) != self.expected_dim:
@@ -240,6 +292,64 @@ class EmbeddingService:
                 f"got {len(results[0])}. Check your embedding model configuration."
             )
         return results
+
+    async def aembed_document(self, document: Document) -> list[list[float]]:
+        # Per-chunk caching: check cache for each chunk, only embed uncached ones
+        chunks = document.chunked_pages or []
+        if not chunks:
+            return []
+
+        results: list[list[float] | None] = [None] * len(chunks)
+        uncached_indices: list[int] = []
+        uncached_texts: list[str] = []
+
+        if self.cache and self._enable_cache:
+            for i, chunk in enumerate(chunks):
+                text = chunk.chunk_content if chunk.chunk_content else ""
+                if not text:
+                    results[i] = [0.0] * self.expected_dim
+                    continue
+                cached = await self.cache.get_embedding(
+                    provider=self.provider.__class__.__name__,
+                    model=self.provider.model,
+                    text=text,
+                )
+                if cached is not None:
+                    results[i] = cached
+                else:
+                    uncached_indices.append(i)
+                    uncached_texts.append(text)
+        else:
+            uncached_indices = list(range(len(chunks)))
+            uncached_texts = [c.chunk_content or "" for c in chunks]
+
+        # Embed any uncached chunks in one batch call
+        if uncached_texts:
+            batch_results = await self.provider.aembed_queries(uncached_texts)
+            for idx, emb in zip(uncached_indices, batch_results, strict=False):
+                results[idx] = emb
+                # Cache each newly-computed embedding
+                if self.cache and self._enable_cache:
+                    text = chunks[idx].chunk_content or ""
+                    await self.cache.set_embedding(
+                        provider=self.provider.__class__.__name__,
+                        model=self.provider.model,
+                        text=text,
+                        embedding=emb,
+                    )
+
+        # Validate dimensions
+        final: list[list[float]] = []
+        for emb in results:
+            if emb is None:
+                continue
+            if len(emb) != self.expected_dim:
+                raise ValueError(
+                    f"Embedding dimension mismatch: expected {self.expected_dim}, "
+                    f"got {len(emb)}. Check your embedding model configuration."
+                )
+            final.append(emb)
+        return final
 
     def warmup(self) -> None:
         self.provider.warmup()

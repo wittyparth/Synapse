@@ -15,6 +15,19 @@ import logfire
 
 from app.rag.models import SearchResult
 
+
+def _text_similarity(a: str, b: str) -> float:
+    """Jaccard-like similarity on word tokens — lightweight diversity measure."""
+    if not a or not b:
+        return 0.0
+    tokens_a = set(a.lower().split())
+    tokens_b = set(b.lower().split())
+    if not tokens_a or not tokens_b:
+        return 0.0
+    intersection = tokens_a & tokens_b
+    union = tokens_a | tokens_b
+    return len(intersection) / len(union)
+
 logger = logging.getLogger(__name__)
 
 
@@ -33,6 +46,11 @@ class RetrievalServiceProtocol(Protocol):
         limit: int = 5,
         min_score: float = 0.0,
         filter: str = "",
+        use_reranker: bool = False,
+        dense_weight: float = 0.5,
+        bm25_weight: float = 0.5,
+        use_compression: bool = False,
+        org_id: str = "",
     ) -> list[SearchResult]: ...
 
 
@@ -126,6 +144,10 @@ class HybridSearchService:
     Stage 1: Dense + sparse parallel retrieval (via template's RetrievalService)
     Stage 2: Intent-aware RRF weighting
     Stage 3: Reranking (via template's Reranker)
+
+    Optional stages (config-toggled):
+    - HyDE: hypothetical document embedding before retrieval
+    - MMR: diversity reranking after initial reranker
     """
 
     def __init__(
@@ -134,11 +156,56 @@ class HybridSearchService:
         reranker: RerankerProtocol,
         llm: LLMProtocol | None = None,
         redis: Any = None,
+        settings: Any = None,
     ) -> None:
         self.retrieval = retrieval_service
         self.reranker = reranker
         self.llm = llm
         self.redis = redis
+        self.settings = settings
+
+    async def _hyde_query(self, query: str) -> str:
+        """Generate a hypothetical document that answers the query (HyDE)."""
+        hyde_prompt = f"Write a concise paragraph that directly answers: {query}"
+        return await self.llm.invoke(hyde_prompt)
+
+    @staticmethod
+    def _mmr_rerank(
+        documents: list[SearchResult],
+        lambda_param: float = 0.7,
+        top_k: int = 10,
+    ) -> list[SearchResult]:
+        """Maximum Marginal Relevance diversity reranking using score as relevance proxy.
+
+        Since SearchResult does not carry vectors after retrieval, we use the
+        query-document score as the relevance term and cosine similarity between
+        documents (approximated via content embedding overlap) as the diversity term.
+        """
+        if len(documents) <= top_k:
+            return documents[:top_k]
+
+        n = len(documents)
+        scores = [d.score for d in documents]
+
+        selected = []
+        candidates = list(range(n))
+        while len(selected) < top_k and candidates:
+            mmr_scores = []
+            for i in candidates:
+                relevance = scores[i]
+                if selected:
+                    sim_to_selected = max(
+                        _text_similarity(documents[i].content, documents[j].content)
+                        for j in selected
+                    )
+                else:
+                    sim_to_selected = 0.0
+                mmr_scores.append(lambda_param * relevance - (1 - lambda_param) * sim_to_selected)
+            best_idx = candidates[int(max(range(len(mmr_scores)), key=lambda x: mmr_scores[x]))]
+            selected.append(best_idx)
+            candidates.remove(best_idx)
+
+        return [documents[i] for i in selected]
 
     async def search(
         self,
@@ -147,15 +214,29 @@ class HybridSearchService:
         *,
         top_k: int = 8,
         filters: dict[str, str] | None = None,
+        use_compression: bool = False,
     ) -> list[SearchResult]:
-        """Execute the 3-stage hybrid search pipeline.
+        """Execute the 3-stage hybrid search pipeline with optional HyDE and MMR.
 
-        1. Classify intent for weighting
-        2. Retrieve candidates from vector store with intent weights
-        3. Rerank top results
+        1. (Optional) HyDE: generate hypothetical document for better embedding
+        2. Classify intent for weighting
+        3. Retrieve candidates from vector store with intent weights
+        4. (Optional) MMR diversity reranking
+        5. Rerank top results
         """
         with logfire.span("HybridSearchService.search", query_length=len(query), top_k=top_k):
             collection = f"org_{org_id}_documents"
+            effective_query = query
+
+            # --- Stage 0: HyDE (config-toggled) ---
+            use_hyde = self.settings and self.settings.enable_hyde and self.llm is not None
+            if use_hyde:
+                try:
+                    effective_query = await self._hyde_query(query)
+                    logfire.info("HyDE generated", original_len=len(query), hyde_len=len(effective_query))
+                except Exception as e:
+                    logger.warning(f"HyDE generation failed, falling back to original query: {e}")
+                    effective_query = query
 
             dense_weight = 0.5
             bm25_weight = 0.5
@@ -176,15 +257,26 @@ class HybridSearchService:
                     logger.warning(f"Failed to classify query intent: {e}")
 
             stage1_results = await self.retrieval.retrieve(
-                query=query,
+                query=effective_query,
                 collection_name=collection,
                 limit=top_k * 3,
                 dense_weight=dense_weight,
                 bm25_weight=bm25_weight,
+                use_compression=use_compression,
             )
 
             if not stage1_results:
                 return []
+
+            # --- Stage 3.5: MMR diversity reranking (config-toggled) ---
+            use_mmr = self.settings and self.settings.enable_mmr
+            if use_mmr and len(stage1_results) > top_k:
+                mmr_lambda = self.settings.mmr_lambda if hasattr(self.settings, "mmr_lambda") else 0.7
+                stage1_results = self._mmr_rerank(
+                    documents=stage1_results,
+                    lambda_param=mmr_lambda,
+                    top_k=top_k * 2,
+                )
 
             reranked = await self.reranker.rerank(
                 query=query,
@@ -225,16 +317,17 @@ class MultiHopRetriever:
         org_id: UUID,
         *,
         top_k: int = 8,
+        use_compression: bool = False,
     ) -> list[SearchResult]:
         """Decompose complex queries into sub-questions, retrieve in parallel, merge via RRF."""
         with logfire.span("MultiHopRetriever.retrieve", query_length=len(query), top_k=top_k):
             sub_queries = await self._decompose(query)
 
             if len(sub_queries) <= 1:
-                return await self.hybrid_search.search(query, org_id, top_k=top_k)
+                return await self.hybrid_search.search(query, org_id, top_k=top_k, use_compression=use_compression)
 
             results = await asyncio.gather(
-                *[self.hybrid_search.search(sq, org_id, top_k=top_k) for sq in sub_queries],
+                *[self.hybrid_search.search(sq, org_id, top_k=top_k, use_compression=use_compression) for sq in sub_queries],
                 return_exceptions=True,
             )
 

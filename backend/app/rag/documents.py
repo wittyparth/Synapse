@@ -209,27 +209,19 @@ class PyMuPDFParser(BaseDocumentParser):
         except Exception:
             return ""
 
-    def _ocr_page(self, page: Any, image_describer: Any = None) -> str:
+    async def _ocr_page(self, page: Any, image_describer: Any = None) -> str:
         """OCR a scanned page by rendering it as image and sending to LLM vision."""
         if not image_describer:
             return ""
         try:
-            import asyncio
-
             pix = page.get_pixmap(dpi=200)
             image_bytes = pix.tobytes("png")
-            loop = asyncio.new_event_loop()
-            try:
-                return str(
-                    loop.run_until_complete(image_describer.describe(image_bytes, "image/png"))
-                )
-            finally:
-                loop.close()
+            return str(await image_describer.describe(image_bytes, "image/png"))
         except Exception as e:
-            logger.warning(f"LLM OCR failed for page {page.number + 1}: {e}")
+            logger.warning("LLM OCR failed for page %d: %s", page.number + 1, e)
             return ""
 
-    def _parse_pdf_file(self, filepath: Path) -> Document:
+    async def _parse_pdf_file(self, filepath: Path) -> Document:
         """Parse PDF with smart extraction pipeline."""
         doc: Any = pymupdf.open(filepath)  # type: ignore[no-untyped-call]
 
@@ -252,7 +244,7 @@ class PyMuPDFParser(BaseDocumentParser):
 
             # 3. OCR fallback for scans/empty pages
             if self.enable_ocr and len(text.strip()) < self.MIN_TEXT_LENGTH:
-                ocr_text = self._ocr_page(page, self._image_describer)
+                ocr_text = await self._ocr_page(page, self._image_describer)
                 if len(ocr_text.strip()) > len(text.strip()):
                     text = ocr_text
                     logger.info(f"OCR fallback used for page {page.number + 1}")
@@ -285,7 +277,7 @@ class PyMuPDFParser(BaseDocumentParser):
         if not self.is_extension_allowed(filepath):
             raise ValueError(f"Extension {filepath.suffix} not supported by PyMuPDFParser")
         if filepath.suffix == ".pdf":
-            return self._parse_pdf_file(filepath)
+            return await self._parse_pdf_file(filepath)
         raise ValueError(f"Unsupported: {filepath.suffix}")
 
 
@@ -377,27 +369,57 @@ class DocumentProcessor:
 
         pages = document.pages
 
-        chunked_pages: list[DocumentPageChunk] = []
-        is_markdown_splitter = self.settings.chunking_strategy == "markdown"
-        for page in pages:
-            if is_markdown_splitter:
-                # MarkdownHeaderTextSplitter returns Document objects
-                md_docs = self.splitter.split_text(page.content)
-                chunks = [doc.page_content for doc in md_docs]
-            else:
-                chunks = self.splitter.split_text(page.content)
-            for chunk_num, chunk in enumerate(chunks):
-                chunked_pages.append(
-                    DocumentPageChunk(
-                        chunk_content=chunk,
-                        chunk_num=chunk_num,
-                        parent_doc_id=document.id,
-                        **page.model_dump(exclude={"parent_doc_id"}),
+        if self.settings.chunking_strategy == "parent_child" or self.settings.enable_parent_child_chunking:
+            chunker = ParentChildChunker()
+            child_chunks: list[DocumentPageChunk] = []
+            parent_chunks: list[DocumentPageChunk] = []
+            for page in pages:
+                pairs = chunker.chunk(page.content, document.id, document.metadata.model_dump())
+                for pair in pairs:
+                    child_chunks.append(
+                        DocumentPageChunk(
+                            chunk_content=pair.child_content,
+                            chunk_id=pair.child_id,
+                            chunk_num=pair.chunk_num,
+                            parent_doc_id=document.id,
+                            parent_id=pair.parent_id,
+                            page_num=page.page_num,
+                            content=page.content,
+                            page_id=page.page_id,
+                        )
                     )
-                )
-
-        # Add chunked pages to original document
-        document.chunked_pages = chunked_pages
+                    parent_chunks.append(
+                        DocumentPageChunk(
+                            chunk_content=pair.parent_content,
+                            chunk_id=pair.parent_id,
+                            chunk_num=pair.parent_chunk_num,
+                            parent_doc_id=document.id,
+                            page_num=page.page_num,
+                            content=page.content,
+                            page_id=page.page_id,
+                        )
+                    )
+            document.chunked_pages = child_chunks
+            document.parent_chunks = parent_chunks
+        else:
+            chunked_pages: list[DocumentPageChunk] = []
+            is_markdown_splitter = self.settings.chunking_strategy == "markdown"
+            for page in pages:
+                if is_markdown_splitter:
+                    md_docs = self.splitter.split_text(page.content)
+                    chunks = [doc.page_content for doc in md_docs]
+                else:
+                    chunks = self.splitter.split_text(page.content)
+                for chunk_num, chunk in enumerate(chunks):
+                    chunked_pages.append(
+                        DocumentPageChunk(
+                            chunk_content=chunk,
+                            chunk_num=chunk_num,
+                            parent_doc_id=document.id,
+                            **page.model_dump(exclude={"parent_doc_id"}),
+                        )
+                    )
+            document.chunked_pages = chunked_pages
         return document
 
 
